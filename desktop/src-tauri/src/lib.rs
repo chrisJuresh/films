@@ -17,7 +17,7 @@ mod web;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use tauri::{Manager, RunEvent, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
 use films::Films;
 
@@ -26,21 +26,29 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Bring the window back, as it may be hidden, minimised or behind others.
+fn show(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
 pub fn run() {
     // A new command must also be listed in permissions/app.toml.
     tauri::Builder::default()
+        // Must come first. Opening the app again shows this copy instead: two couldn't share
+        // a download, and an update closes them all.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(update::Found::default())
         .manage(Arc::<Films>::default())
         .setup(|app| {
-            let running = update::Running::new(app.handle())?;
-            if !running.elsewhere() {
-                if let Ok(store) = saves::Store::open(app.handle()) {
-                    store.clean_up();
-                }
+            if let Ok(store) = saves::Store::open(app.handle()) {
+                store.clean_up();
             }
-            app.manage(running);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -72,10 +80,12 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while running the Film Index desktop app")
-        .run(|app, event| {
-            if let RunEvent::Exit = event {
-                app.state::<Arc<Films>>().close();
-            }
+        .run(|app, event| match event {
+            RunEvent::Exit => app.state::<Arc<Films>>().close(),
+            // macOS doesn't start a second copy, but tells the first one.
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => show(app),
+            _ => {}
         });
 }
 

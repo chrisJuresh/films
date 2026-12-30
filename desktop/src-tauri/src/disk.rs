@@ -4,8 +4,8 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::Path;
 
-/// Open a file to fill in, creating it if need be. On Windows a second copy of the app
-/// can't write to it meanwhile, but it can be renamed and deleted while it's open.
+/// Open a file to fill in, creating it if need be. On Windows no other program can write
+/// to it meanwhile, but it can be renamed and deleted while it's open.
 pub fn open(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);

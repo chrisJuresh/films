@@ -270,10 +270,14 @@ pub async fn open_in_player(
 /// for mpv (see lib.rs), so now it can go.
 fn closed(app: &AppHandle, watching: Option<Watching>) {
     drop(watching);
-    let hidden = |window: WebviewWindow| window.is_visible().is_ok_and(|visible| !visible);
-    if app.get_webview_window("main").is_some_and(hidden) {
-        std::thread::sleep(Duration::from_secs(3)); // for the site to be told where they stopped
-        if !app.state::<Arc<Films>>().is_playing(None) {
+    let hidden = || {
+        let window = app.get_webview_window("main");
+        window.is_some_and(|window| window.is_visible().is_ok_and(|visible| !visible))
+    };
+    if hidden() {
+        // Time for the site to be told where they stopped, and maybe for the app to be opened again.
+        std::thread::sleep(Duration::from_secs(3));
+        if hidden() && !app.state::<Arc<Films>>().is_playing(None) {
             app.exit(0);
         }
     }

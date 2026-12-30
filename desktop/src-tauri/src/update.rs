@@ -1,8 +1,7 @@
 //! Updating the app when it opens. The start page looks for an update and
 //! installs it before going to the site.
 
-use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -33,7 +32,7 @@ pub async fn find_update(app: AppHandle) -> Option<String> {
     let updater = app.updater_builder().timeout(CHECK_TIMEOUT).build().ok()?;
     let update = updater.check().await.ok()??;
     let attempt = attempt_file(&app)?;
-    if tried_lately(&attempt, &update.version) || app.state::<Running>().elsewhere() {
+    if tried_lately(&attempt, &update.version) {
         return None;
     }
     // Without this record a failing update would be tried at every start.
@@ -55,9 +54,6 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
         .download(|_, _| {}, || {})
         .await
         .map_err(|e| format!("Couldn't download the update: {e}"))?;
-    if app.state::<Running>().elsewhere() {
-        return Err("Film Index is also open in another window.".into());
-    }
     // On Windows this closes the app, and the installer opens it again.
     update
         .install(installer)
@@ -82,55 +78,11 @@ fn tried_lately(attempt: &Path, version: &str) -> bool {
     recent && fs::read_to_string(attempt).is_ok_and(|tried| tried == version)
 }
 
-/// Knows whether another copy of the app is open. The Windows installer closes
-/// every copy, which would cut off a film being saved in the other one.
-pub struct Running {
-    path: PathBuf,
-    /// Held open for as long as the app runs.
-    file: Mutex<Option<File>>,
-}
-
-impl Running {
-    pub fn new(app: &AppHandle) -> tauri::Result<Running> {
-        let config = app.path().app_config_dir()?;
-        fs::create_dir_all(&config)?;
-        Ok(Running::at(config.join("running")))
-    }
-
-    fn at(path: PathBuf) -> Running {
-        let file = Mutex::new(open(&path, true).ok());
-        Running { path, file }
-    }
-
-    pub fn elsewhere(&self) -> bool {
-        let mut file = lock(&self.file);
-        *file = None;
-        let elsewhere = open(&self.path, false).is_err();
-        *file = open(&self.path, true).ok();
-        elsewhere
-    }
-}
-
-/// Opening a file unshared fails on Windows while anyone else has it open.
-/// Other systems replace the app without closing it, so there it always works.
-fn open(path: &Path, shared: bool) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(false);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_SHARE_READ_WRITE: u32 = 3;
-        options.share_mode(if shared { FILE_SHARE_READ_WRITE } else { 0 });
-    }
-    #[cfg(not(windows))]
-    let _ = shared;
-    options.open(path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tests::TempDir;
+    use std::fs::OpenOptions;
     use std::time::SystemTime;
 
     #[test]
@@ -144,17 +96,5 @@ mod tests {
         let file = OpenOptions::new().write(true).open(&attempt).unwrap();
         file.set_modified(SystemTime::now() - RETRY_AFTER).unwrap();
         assert!(!tried_lately(&attempt, "0.4.0"));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn notices_another_copy_of_the_app() {
-        let dir = TempDir::new();
-        let first = Running::at(dir.path("running"));
-        assert!(!first.elsewhere());
-        let second = Running::at(dir.path("running"));
-        assert!(first.elsewhere() && second.elsewhere());
-        drop(second);
-        assert!(!first.elsewhere());
     }
 }
