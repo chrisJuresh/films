@@ -34,11 +34,12 @@ RUN apk add --no-cache xz \
 FROM node:22-bookworm-slim
 WORKDIR /app
 # ffmpeg + Intel VAAPI driver (iHD) for iGPU transcoding. non-free has the
-# intel-media-va-driver (verified working for Raptor Lake / UHD 770).
+# intel-media-va-driver (verified working for Raptor Lake / UHD 770). mesa-vulkan-drivers
+# lets ffmpeg adapt HDR on the chip too, with libplacebo.
 RUN printf 'deb http://deb.debian.org/debian bookworm main contrib non-free non-free-firmware\ndeb http://deb.debian.org/debian bookworm-updates main contrib non-free non-free-firmware\n' > /etc/apt/sources.list \
  && rm -f /etc/apt/sources.list.d/debian.sources \
  && apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg intel-media-va-driver-non-free \
+ && apt-get install -y --no-install-recommends ffmpeg intel-media-va-driver-non-free mesa-vulkan-drivers \
  && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production
 ENV LIBVA_DRIVER_NAME=iHD

@@ -11,7 +11,6 @@ export async function GET({ params, url }) {
   const player = url.searchParams.get('player') || '';
   if (!/^[\w-]{8,64}$/.test(player)) throw error(400, 'Which player is this for?');
   const film = await filmNamed(requireFilm(params), url.searchParams.get('file'));
-  if (film.dolbyOnly) throw error(409, 'This film can’t be converted.');
 
   const list = 'application/vnd.apple.mpegurl';
   if (params.file === 'film.m3u8') return answer(masterPlaylist(film, { original: url.searchParams.get('original') !== '0' }, url.search), list);

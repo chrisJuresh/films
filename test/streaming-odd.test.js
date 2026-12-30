@@ -18,6 +18,7 @@ const x264 = ['-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p'];
 before(() => {
   if (skip) return;
   ffmpeg(...picture(21), ...sound(27), ...x264, '-c:a', 'ac3', at('long-sound.mkv'));
+  ffmpeg(...picture(21), ...sound(60), ...x264, '-g', '48', '-c:a', 'ac3', '-metadata:s:v', 'DURATION=', '-fflags', '+bitexact', at('long-tail.mkv'));
   ffmpeg(...picture(40), ...sound(40), '-vf', "select='lt(t,10)+gt(t,24)'", '-fps_mode', 'vfr', '-c:v', 'mpeg4', '-c:a', 'ac3', at('gap.mkv'));
   ffmpeg(...picture(30), ...sound(30), '-vf', "select='gt(t,9)'", '-fps_mode', 'vfr', '-c:v', 'mpeg4', '-c:a', 'ac3', at('late.mkv'));
   ffmpeg(...picture(20), ...sound(20), '-c:v', 'mpeg2video', '-c:a', 'mp2', '-output_ts_offset', '601', at('recording.ts'));
@@ -38,7 +39,7 @@ async function check(player, film, quality, segments) {
   for (const n of segments) {
     const [first, last] = pictures(header, await segmentFor(player, film, quality, n));
     if (quality === 'original') near(first, film.cuts[n]);
-    else { near(first, n * 4); near(last, (n === count(film, quality) - 1 ? film.duration : n * 4 + 4) - 1 / 24, 0.1); }
+    else { near(first, n * 2); near(last, (n === count(film, quality) - 1 ? film.duration : n * 2 + 2) - 1 / 24, 0.1); }
   }
 }
 
@@ -48,15 +49,21 @@ test('sound that goes on after the picture doesn’t add segments that never com
   for (const quality of ['original', '1080']) await check('odd-player-1', film, quality, [count(film, quality) - 1]);
 });
 
+test('a picture that stops long before the sound is still sent untouched', { skip }, async () => {
+  const film = await filmFile(at('long-tail.mkv'));
+  near(film.duration, 21, 0.2);
+  await check('odd-player-1', film, 'original', [count(film, 'original') - 1]);
+});
+
 test('a stretch without pictures is filled, at the start as well', { skip }, async () => {
-  await check('odd-player-2', await filmFile(at('gap.mkv')), '1080', [2, 3, 4, 5, 6, 7]);
-  await check('odd-player-3', await filmFile(at('late.mkv')), '1080', [0, 1, 2, 3]);
+  await check('odd-player-2', await filmFile(at('gap.mkv')), '1080', [4, 5, 7, 9, 11, 12, 13]);
+  await check('odd-player-3', await filmFile(at('late.mkv')), '1080', [0, 1, 4, 5]);
 });
 
 test('a recording that doesn’t start at zero plays from its own start', { skip }, async () => {
   const film = await filmFile(at('recording.ts'));
   near(film.duration, 20, 0.2);
-  await check('odd-player-4', film, '1080', [0, 1, 3]);
+  await check('odd-player-4', film, '1080', [0, 1, 7]);
 });
 
 test('skipping lands on the right keyframe when frames aren’t reordered', { skip }, async () => {
@@ -97,6 +104,7 @@ test('ordinary white stays white in both kinds of HDR, and interlaced pictures a
     near(hdrToSdr([0, 0, 0], kind)[0], 0, 0.03);
     near(hdrToSdr([1, 1, 1], kind)[0], 1, 0.03);
   }
+  assert.match(ffmpegArgs({ path: 'hdr.mkv', rate: '24/1', hdr: 'HLG', height: 2160, video: 0, sound: null }, '1080', 0, 'chip').join(' '), /vulkan=vk@gpu -filter_hw_device vk .*libplacebo/);
   const film = { path: 'dvd.mkv', rate: '25/1', interlaced: true, height: 576, video: 0, sound: null };
   assert.match(ffmpegArgs(film, '1080', 0, 'processor').join(' '), /bwdif/);
   assert.match(ffmpegArgs(film, '1080', 0, 'chip').join(' '), /deinterlace_vaapi/);

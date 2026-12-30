@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import Icon from '../Icon.svelte';
   import { api } from '$lib/api.js';
+  import { chooserFor } from '$lib/quality.js';
   import { isApp, store, stored } from '$lib/desktop.js';
   import { panel } from '$lib/panel.js';
   let { film, resume = 0, onposition, onclose } = $props();
@@ -23,8 +24,7 @@
   async function start() {
     const library = import('hls.js/light');               // likely needed, so fetch it at the same time
     library.catch(() => {});
-    const { file, direct, picture, problem: why } = await api(base);
-    if (why) throw new Error(why);
+    const { file, direct, picture } = await api(base);
     const original = !!picture && (await canShow(picture));
     if (closed) return;
     const streamed = async (untouched) => stream((await library).default, file, untouched);
@@ -60,6 +60,7 @@
     if (!Hls.isSupported()) { video.src = url; return; }     // iPhones play HLS by themselves
     const known = Number(stored('films-connection'));        // how fast it was last time, in bits a second
     hls = new Hls({
+      abrController: chooserFor(Hls),
       startPosition: startAt || -1, maxBufferLength: 30, maxMaxBufferLength: 60, backBufferLength: 60,
       abrEwmaDefaultEstimate: known || 80e6,               // the first time, try the best picture and step down if it can't keep up
       fragLoadPolicy: { default: { maxTimeToFirstByteMs: 30_000, maxLoadTimeMs: 120_000,
