@@ -1,10 +1,10 @@
 /** fetch() for this site's JSON routes: returns the body, or throws an Error whose
  *  message is fit to show. */
-export async function api(path, { method = 'GET', body, signal } = {}) {
+export async function api(path, { method = 'GET', body, signal, keepalive } = {}) {
   let response;
   try {
     response = await fetch(path, {
-      method, signal,
+      method, signal, keepalive,
       headers: body === undefined ? undefined : { 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body)
     });

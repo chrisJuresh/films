@@ -25,7 +25,7 @@
   let ways = $derived([
     resume > 0 && (!outside || $hasMpv) && { label: 'Start from the beginning', icon: 'rotate', act: () => play({ resume: 0 }) },
     outside && $hasMpv && { label: 'Open in my default player', hint: 'The app Windows uses for video files', icon: 'external', act: () => play({ player: 'default' }), needs: saved },
-    outside && (watch.original || watch.copy) && { label: 'Play in this window', hint: watch.browser ? 'Without opening mpv' : 'Converted as it plays; can’t skip around', icon: 'video', act: () => play({ window: true }) }
+    outside && (watch.original || watch.copy) && { label: 'Play in this window', hint: 'Without opening mpv', icon: 'video', act: () => play({ window: true }) }
   ].filter((w) => w && w.needs !== false));
 
   /* ---- saving to this PC (desktop app) ---- */
@@ -51,8 +51,6 @@
   }
   let extras = $derived([
     now.state === 'ready' && { label: 'Get a different release…', hint: 'Replaces the one in your library', icon: 'search', act: onchoose },
-    now.state === 'ready' && watch.original && !watch.browser && now.encode?.state !== 'running' &&
-      { label: 'Make a browser copy', hint: 'Lets you skip around when playing in a browser', icon: 'video', act: () => library.makeCopy() },
     ...(torrents || []).flatMap((t) => [
       { label: 'Torrent file', hint: t.name, icon: 'download', href: `${library.url}/torrents?hash=${t.hash}`, download: true },
       { label: 'Magnet link', hint: t.name, icon: 'magnet', href: t.magnet }

@@ -4,59 +4,99 @@
   import { api } from '$lib/api.js';
   import { isApp } from '$lib/desktop.js';
   import { panel } from '$lib/panel.js';
-  let { film, library, resume = 0, onposition, onclose } = $props();
+  let { film, resume = 0, onposition, onclose } = $props();
 
-  // A copy the browser can play itself is seekable. Anything else is converted
-  // while it plays: it starts at once, but only runs forwards from the beginning.
+  const base = $derived(`/api/stream/${film.id_tspdt}`);
+  let video = $state(), problem = $state('');
   // svelte-ignore state_referenced_locally
-  let seekable = $state(!!library.now.watch?.browser);
-  let video = $state(), broken = $state(false);
-  // svelte-ignore state_referenced_locally
-  let startAt = resume;
-  let version = $state(0);
-  let saved = 0;
-  let encode = $derived(library.now.encode);
+  let startAt = resume > 5 ? resume : 0;
+  let saved = 0, hls = null, closed = false, stopStreaming = () => {};
 
-  onMount(() => remember);
+  onMount(() => {
+    const player = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    start(player).catch((e) => { problem = e.message; });
+    const leave = () => { remember(); stopStreaming(); };
+    addEventListener('pagehide', leave);
+    return () => { closed = true; removeEventListener('pagehide', leave); leave(); hls?.destroy(); };
+  });
 
-  function onReady() { if (seekable && startAt > 5) video.currentTime = startAt; startAt = 0; video.play().catch(() => {}); }
+  /** Open the file itself if this browser can. Otherwise stream it in segments. */
+  async function start(player) {
+    const library = import('hls.js/light');               // likely needed, so fetch it at the same time
+    library.catch(() => {});
+    const { files, picture, segments } = await api(base);
+    if (closed) return;
+    const file = files.find((f) => video.canPlayType(f.type));
+    if (file) { video.src = `${base}?file=${file.file}`; return; }
+    if (!segments) throw new Error('This film’s file can’t be played in a browser.');
+    await stream((await library).default, player, !!picture && (await canShow(picture)));
+  }
+
+  /** Can it show the untouched picture, without stuttering? Many can't manage 4K. */
+  async function canShow({ type, ...picture }) {
+    const source = window.ManagedMediaSource || window.MediaSource;
+    if (!(source ? source.isTypeSupported(type) : video.canPlayType(type))) return false;
+    try {
+      const { supported, smooth } = await navigator.mediaCapabilities.decodingInfo({ type: source ? 'media-source' : 'file', video: { contentType: type, ...picture } });
+      return supported && smooth;
+    } catch { return true; }
+  }
+
+  async function stream(Hls, player, original) {
+    const url = `${base}/film.m3u8?player=${player}&at=${Math.floor(startAt)}${original ? '' : '&original=0'}`;
+    stopStreaming = () => { fetch(url, { method: 'DELETE', keepalive: true }).catch(() => {}); };
+    if (closed) return;
+    if (!Hls.isSupported()) { video.src = url; return; }     // iPhones play HLS by themselves
+    hls = new Hls({
+      startPosition: startAt || -1, maxBufferLength: 30, maxMaxBufferLength: 60, backBufferLength: 60,
+      abrEwmaDefaultEstimate: 80e6,                        // begin with the best picture, and step down if it can't keep up
+      fragLoadPolicy: { default: { maxTimeToFirstByteMs: 30_000, maxLoadTimeMs: 120_000,
+        timeoutRetry: { maxNumRetry: 2, retryDelayMs: 0, maxRetryDelayMs: 0 }, errorRetry: { maxNumRetry: 3, retryDelayMs: 1000, maxRetryDelayMs: 4000 } } }
+    });
+    // Judge the connection by how fast a segment arrives, not by how long it took to make.
+    hls.on(Hls.Events.FRAG_LOADED, (_, { frag: { stats: { loading } } }) => { loading.start = Math.max(loading.start, loading.first); });
+    let recovered = false;
+    hls.on(Hls.Events.ERROR, (_, e) => {
+      if (!e.fatal || closed) return;
+      if (e.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered) { recovered = true; hls.recoverMediaError(); return; }
+      startAt = video.currentTime || startAt;
+      hls.destroy(); hls = null;
+      if (original) stream(Hls, player, false);                 // it said it could show this picture, but couldn't
+      else problem = 'This film wouldn’t play here.';
+    });
+    hls.loadSource(url);
+    hls.attachMedia(video);
+  }
+
+  function onReady() {
+    if (startAt && Math.abs(video.currentTime - startAt) > 1) video.currentTime = startAt;
+    startAt = 0;
+    video.play().catch(() => {});
+  }
   function remember() {
-    if (!seekable || !video || video.ended || !(video.currentTime > 5) || Math.abs(video.currentTime - saved) < 1) return;
+    if (!video || video.ended || !(video.currentTime > 5) || Math.abs(video.currentTime - saved) < 1) return;
     saved = video.currentTime;
     const duration = Number.isFinite(video.duration) ? video.duration : null;
     onposition(saved, duration);
-    api(`/api/playback/${film.id_tspdt}`, { method: 'POST', body: { position: saved, duration } }).catch(() => {});
+    api(`/api/playback/${film.id_tspdt}`, { method: 'POST', body: { position: saved, duration }, keepalive: true }).catch(() => {});
   }
   function onTime() { if (Math.abs(video.currentTime - saved) >= 10) remember(); }
   function onEnded() {
-    if (!seekable) return;
     saved = 0;                                       // nothing left to resume
     onposition(0, null);
     api(`/api/playback/${film.id_tspdt}`, { method: 'DELETE' }).catch(() => {});
   }
-  function useCopy() { startAt = video?.currentTime || 0; seekable = true; broken = false; version++; }
 </script>
 
 <section class="player" use:panel={{ onclose, block: 'center', focus: 'video' }} aria-label="Player">
   <div class="frame">
-    {#key version}
-      <!-- svelte-ignore a11y_media_has_caption -->
-      <video bind:this={video} src="/api/stream/{film.id_tspdt}?v={version}" controls playsinline onloadedmetadata={onReady}
-             ontimeupdate={onTime} onpause={remember} onended={onEnded} onerror={() => (broken = true)}></video>
-    {/key}
+    <!-- svelte-ignore a11y_media_has_caption -->
+    <video bind:this={video} controls playsinline onloadedmetadata={onReady} ontimeupdate={onTime} onpause={remember} onended={onEnded}
+           onerror={() => { if (!hls && video?.error) problem = 'This film wouldn’t play here.'; }}></video>
     <button class="icon-btn close" onclick={onclose} aria-label="Close player" title="Close player (Esc)"><Icon name="x" size={16} /></button>
   </div>
-
-  {#if !seekable && library.now.watch?.copy}
-    <p class="info"><Icon name="check" size={16} stroke={2.4} /><span>The browser copy is ready. You can skip around in it.</span><button class="btn small primary" onclick={useCopy}>Switch to it</button></p>
-  {:else if broken}
-    <p class="info"><Icon name="alert" size={16} /><span>This film wouldn’t play here. {isApp ? 'Try the Watch button, which opens it in mpv.' : 'The desktop app can play it, or you can save a copy.'}</span></p>
-  {:else if !seekable}
-    <p class="info"><Icon name="info" size={16} />
-      <span>This film is being converted as you watch, so you can’t skip around{resume > 5 ? ' and it starts from the beginning' : ''}. A browser copy fixes that, and only has to be made once.</span>
-      {#if encode?.state === 'running'}<b>Making it · {encode.percent}%</b>
-      {:else}<button class="btn small" onclick={() => library.makeCopy()} disabled={library.busy}>{encode?.state === 'error' ? 'Try again' : 'Make a browser copy'}</button>{/if}
-    </p>
+  {#if problem}
+    <p class="info"><Icon name="alert" size={16} /><span>{problem} {isApp ? 'Try the Watch button, which opens it in mpv.' : 'The desktop app can play it, or you can save a copy.'}</span></p>
   {/if}
 </section>
 
@@ -64,12 +104,11 @@
   .player { margin-top: 30px; outline: none; }
   video:focus-visible { outline: none; }
   .frame { position: relative; }
-  video { width: 100%; max-height: 78vh; min-height: 240px; border-radius: 14px; background: #000; display: block; }
+  video { width: 100%; aspect-ratio: 16 / 9; max-height: 78vh; min-height: 240px; border-radius: 14px; background: #000; display: block; }
   .close { position: absolute; top: 12px; right: 12px; background: rgba(18,18,22,.78); border-color: rgba(255,255,255,.3); color: #fff; }
   .close:hover { color: #fff !important; border-color: #fff !important; }
   .info { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 12px 0 0; padding: 12px 15px; border-radius: 12px; border: 1px solid var(--border);
     background: var(--surface-2); font-size: 13.5px; line-height: 1.45; }
   .info > :global(.icon) { color: var(--accent); }
   .info span { flex: 1 1 260px; color: var(--muted); }
-  .info b { font-variant-numeric: tabular-nums; }
 </style>

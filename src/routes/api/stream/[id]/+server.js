@@ -1,22 +1,25 @@
-import { error } from '@sveltejs/kit';
-import { libraryFile } from '$lib/server/library.js';
-import { browserPlayable, encodedExists, encodedFile, fileResponse, resolveSource } from '$lib/server/media.js';
-import { processStream, streamTranscode } from '$lib/server/transcode.js';
+import { error, json } from '@sveltejs/kit';
+import { encodedFile, fileResponse } from '$lib/server/media.js';
+import { directType } from '$lib/server/streaming.js';
 import { requireFilm } from '$lib/server/request.js';
+import { copyOf, originalOf } from './files.js';
 
-// The browser player: a browser copy if there is one, else the original when a
-// browser can play it (both seekable), else converted live while it plays.
-export async function GET({ params, request }) {
+/** How this film can be watched in a browser: files it might open as they are, best
+ *  first, and what the picture is, for when it has to be streamed in segments. */
+export async function GET({ params, url, request }) {
   const film = requireFilm(params);
-  const range = request.headers.get('range');
-  if (encodedExists(film.id_tspdt)) return fileResponse(encodedFile(film.id_tspdt), range);
+  const wanted = url.searchParams.get('file');
+  if (wanted === 'copy' && copyOf(film)) return fileResponse(encodedFile(film.id_tspdt), request.headers.get('range'));
+  const original = await originalOf(film);
+  if (wanted) {
+    if (wanted !== 'original' || !original) throw error(409, 'There is no file to play yet.');
+    return fileResponse(original.path, request.headers.get('range'));
+  }
 
-  const file = await libraryFile(film).catch(() => null);
-  const src = resolveSource(file?.path);
-  if (!src) throw error(409, 'There is no file to play yet.');
-  if (browserPlayable(file)) return fileResponse(src, range);
-
-  // Converted live into a fragmented MP4: not seekable, and stopped when the player closes.
-  const proc = streamTranscode(src, { maxH: 1080 });
-  return new Response(processStream(proc), { status: 200, headers: { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' } });
+  const copy = await copyOf(film)?.catch(() => null);
+  if (!original && !copy) throw error(409, 'There is no file to play yet.');
+  const files = [copy && { file: 'copy', type: directType(copy) }, original && { file: 'original', type: directType(original) }].filter((f) => f?.type);
+  return json({ files, picture: original?.cuts ? {
+    type: `video/mp4; codecs="${original.codec}"`, width: original.width, height: original.height, bitrate: original.bitrate, framerate: original.fps
+  } : null, segments: !!original });
 }

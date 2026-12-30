@@ -158,7 +158,7 @@
     </div>
   </div>
 
-  {#if playing}{#key playing}<Player {film} {library} resume={playing.resume} onposition={(p, d) => { position = p; if (d) length = d; }} onclose={() => (playing = null)} />{/key}{/if}
+  {#if playing}{#key playing}<Player {film} resume={playing.resume} onposition={(p, d) => { position = p; if (d) length = d; }} onclose={() => (playing = null)} />{/key}{/if}
   {#if choosing}<Releases {library} onclose={() => (choosing = false)} />{/if}
 
   {#if meta?.plot || meta?.overview}

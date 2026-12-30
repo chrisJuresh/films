@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { cancelDownload, filmStatus, startDownload } from '$lib/server/library.js';
 import { browserPlayable, encodedExists, resolveSource } from '$lib/server/media.js';
+import { filmFile } from '$lib/server/streaming.js';
 import { encodeJob } from '$lib/server/transcode.js';
 import { libraryAction, requireFilm } from '$lib/server/request.js';
 
@@ -17,7 +18,8 @@ export async function GET({ params }) {
   try { status = await filmStatus(film); }
   catch (e) { status = { state: 'unreachable', message: e.message }; }
   const { path, ...file } = status.file || {};
-  const original = !!resolveSource(path);
+  const source = resolveSource(path), original = !!source;
+  if (source) filmFile(source).catch(() => {});            // look into it now, so Watch starts sooner
   const copy = encodedExists(id);
   const job = encodeJob(id);
   return json({

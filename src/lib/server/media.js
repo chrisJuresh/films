@@ -54,8 +54,8 @@ export function fileResponse(path, rangeHeader, { type = path.endsWith('.mkv') ?
   let start = 0, end = size - 1, status = 200;
   const m = /^bytes=(\d*)-(\d*)/.exec(rangeHeader || '');
   if (m && (m[1] || m[2])) {
-    start = m[1] ? parseInt(m[1], 10) : 0;
-    end = m[2] ? parseInt(m[2], 10) : size - 1;
+    start = m[1] ? parseInt(m[1], 10) : Math.max(0, size - parseInt(m[2], 10));      // "-500" is the last 500
+    end = m[1] && m[2] ? parseInt(m[2], 10) : size - 1;
     if (!Number.isFinite(start) || start >= size) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
     end = Math.min(end, size - 1);
     status = 206;
