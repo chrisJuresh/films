@@ -150,7 +150,7 @@
       {#if nudge && library?.now.state === 'ready'}
         <aside class="nudge">
           <Icon name="monitor" size={18} />
-          <p><b>Watching on this computer?</b> The desktop app plays the original file in full quality, and can save films for offline.</p>
+          <p><b>Watching on this computer?</b> The desktop app plays films in full quality, and can save them for offline.</p>
           <a class="btn small" href={RELEASES_URL} target="_blank" rel="noopener">Get the app</a>
           <button class="icon-btn" onclick={hideNudge} aria-label="Don’t show this again" title="Don’t show this again"><Icon name="x" size={14} /></button>
         </aside>
