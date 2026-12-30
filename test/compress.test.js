@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { asSeen, encodeArgs, findQuality, lost, opusRate, opusSpeakers, pictureFilter, probe, reasonToKeep, run, selfTest, Stopped } from '../src/lib/server/compress.js';
+import { asSeen, encodeArgs, findQuality, lost, makeWay, opusRate, opusSpeakers, pictureFilter, probe, reasonToKeep, run, selfTest, Stopped } from '../src/lib/server/compress.js';
 import { chooseFile, fileResponse } from '../src/lib/server/media.js';
 import { createCompressor } from '../src/lib/server/compressor.js';
 
@@ -98,6 +98,27 @@ test('HDR is judged as an ordinary screen shows it', async (t) => {
   assert.match(asSeen({ color_transfer: 'smpte2084' }), /tin=smpte2084.*tonemap/);
   assert.match(asSeen({ color_transfer: 'arib-std-b67' }), /tin=arib-std-b67.*tonemap/);
   try { await selfTest(); } catch (e) { if (e.code === 'ENOENT') return t.skip('needs ffmpeg'); throw e; }   // runs it for real
+});
+
+test('makes way for someone watching, and carries on afterwards', async (t) => {
+  if (process.platform === 'win32') return t.skip('Windows can’t freeze a program');
+  const ticks = [], tick = 'setInterval(() => console.log(1), 20)';
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+  const during = async (ms) => { await wait(200); const before = ticks.length; await wait(ms); return ticks.length - before; };
+  const stop = new AbortController(), start = () => run(process.execPath, ['-e', tick], { signal: stop.signal, onLine: () => ticks.push(1) }).catch(() => {});
+  const all = [start()];
+  assert.ok(await during(500) > 5, 'runs');
+  makeWay(true);
+  all.push(start());                                                // one that starts meanwhile waits too
+  assert.equal(await during(500), 0, 'frozen');
+  makeWay(false, 400); makeWay(true); makeWay(false, 400);          // skipping about doesn't let it start in between
+  assert.equal(await during(100), 0, 'still quiet');
+  await wait(300);
+  assert.ok(await during(500) > 20, 'both carry on');
+  makeWay(true);
+  stop.abort();                                                     // and a frozen one can still be stopped
+  await Promise.all(all);
+  makeWay(false, 0);
 });
 
 test('no speaker is left out', async (t) => {

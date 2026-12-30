@@ -50,6 +50,22 @@ export async function selfTest() {
 // Linux keeps freed memory apart for each thread, and with 180 of them that grew to 12 GB. This holds it at 3.
 const TIDY = { MALLOC_ARENA_MAX: '2', MALLOC_MMAP_THRESHOLD_: '1048576' };
 
+// Even at the lowest priority this slows down converting a film for someone who is watching, so it can be frozen.
+const _running = new Set();
+let _frozen = false, _thaw;
+const freezeOrThaw = (p) => { if (process.platform !== 'win32') p.kill(_frozen ? 'SIGSTOP' : 'SIGCONT'); };
+function freeze(on) {
+  _frozen = on;
+  _running.forEach(freezeOrThaw);
+}
+/** Freeze everything run() has started or will start, until told `false`. It carries on where it was
+ *  after a quiet moment, as people often skip a few times in a row. */
+export function makeWay(on, quiet = 3000) {
+  clearTimeout(_thaw);
+  if (on) freeze(true);
+  else if (_frozen) _thaw = setTimeout(freeze, quiet, false);
+}
+
 /** Run ffmpeg or ffprobe behind everything else on the machine. Resolves with { out, err }. */
 export function run(command, args, { signal, cwd, onLine } = {}) {
   return new Promise((resolve, reject) => {
@@ -57,6 +73,8 @@ export function run(command, args, { signal, cwd, onLine } = {}) {
     const p = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], cwd, env: { ...process.env, ...TIDY } });
     try { setPriority(p.pid, constants.priority.PRIORITY_LOW); } catch { /* it just competes a little more */ }
     if (process.platform === 'linux' && p.pid) writeFile(`/proc/${p.pid}/oom_score_adj`, '1000', () => {});   // if memory runs out, this goes first
+    _running.add(p);
+    if (_frozen) freezeOrThaw(p);
     let out = '', err = '', line = '';
     const stop = () => p.kill('SIGKILL');
     signal?.addEventListener('abort', stop, { once: true });
@@ -67,8 +85,9 @@ export function run(command, args, { signal, cwd, onLine } = {}) {
       lines.forEach(onLine);
     });
     p.stderr.setEncoding('utf8').on('data', (d) => { err = (err + d).slice(-20_000); });
-    p.on('error', (e) => { signal?.removeEventListener('abort', stop); reject(e); });
+    p.on('error', (e) => { _running.delete(p); signal?.removeEventListener('abort', stop); reject(e); });
     p.on('close', (code) => {
+      _running.delete(p);
       signal?.removeEventListener('abort', stop);
       if (signal?.aborted) reject(new Stopped());
       else if (code === 0) resolve({ out, err });

@@ -6,6 +6,8 @@ import { createProwlarr } from './prowlarrClient.js';
 import { createQb } from './qbittorrentClient.js';
 import { createDownloads, DownloadError } from './downloads.js';
 import { createCompressor } from './compressor.js';
+import { makeWay } from './compress.js';
+import { onConverting } from './streaming.js';
 import { COMPRESSED_DIR, dropOldCopy, resolveSource } from './media.js';
 import { compressedStore, getFilmBasic, isTv, syncFilmDownloads } from './db.js';
 
@@ -44,10 +46,13 @@ export const downloadsConfigured = () => !!downloads();
 /** Only once it has been told where: a whole library of copies mustn't land on whichever disk is there. */
 export const compressing = () => downloadsConfigured() && !!env.COMPRESSED_DIR && env.COMPRESS !== '0';
 let _compressor;
-export const compressor = () => (_compressor ??= createCompressor({
-  store: compressedStore(), resolve: resolveSource, dir: COMPRESSED_DIR, onDone: dropOldCopy,
-  reserve: (Number(env.COMPRESSED_RESERVE_GB) || 50) * 1e9
-}));
+export function compressor() {
+  if (!_compressor) onConverting(makeWay);           // it freezes while someone waits for a converted film
+  return (_compressor ??= createCompressor({
+    store: compressedStore(), resolve: resolveSource, dir: COMPRESSED_DIR, onDone: dropOldCopy,
+    reserve: (Number(env.COMPRESSED_RESERVE_GB) || 50) * 1e9
+  }));
+}
 
 const target = (film) => ({ id: film.id_tspdt, imdbId: film.imdb_id, tmdbId: isTv(film.title) ? null : film.tmdb_id, title: displayTitle(film.title), year: film.year });
 function configured() {
