@@ -71,6 +71,13 @@ test('an mp4’s keyframes come from its index, and match what ffmpeg finds', { 
   for (const [i, t] of real.entries()) near(found[i], t, 0.001);
 });
 
+test('a film with a subwoofer but few speakers keeps its bass in stereo', { skip }, async () => {
+  ffmpeg(...picture(12), '-f', 'lavfi', '-i', 'sine=f=60:r=48000:d=12', '-af', 'pan=2.1|LFE=c0', ...x264, '-c:a', 'ac3', at('bass.mkv'));
+  const film = await filmFile(at('bass.mkv')), parts = [await headerFor('odd-player-6', film, 'original'), await segmentFor('odd-player-6', film, 'original', 0)];
+  const { stderr } = spawnSync('ffmpeg', ['-hide_banner', '-i', '-', '-map', '0:a', '-af', 'volumedetect', '-f', 'null', '-'], { input: Buffer.concat(parts) });
+  assert.ok(Number(/max_volume: (\S+)/.exec(stderr)[1]) > -40);
+});
+
 test('damaged files are refused, quickly', { skip }, async () => {
   for (const [name, read] of [['all-keyframes.mkv', matroskaKeyframes], ['reordered.mp4', mp4Keyframes]]) {
     const whole = readFileSync(at(name)), started = Date.now(), index = name.endsWith('4') ? whole.indexOf('moov') : whole.lastIndexOf(Buffer.from('1c53bb6b', 'hex'));

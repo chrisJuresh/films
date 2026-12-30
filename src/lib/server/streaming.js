@@ -96,6 +96,8 @@ async function inspect(path, size) {
   return {
     path, duration: end, dolbyOnly, interlaced, rate: steadyRate(v, interlaced), reorders: v.has_b_frames > 0, tag: v.codec_tag_string, height: v.height, width: v.width, codec, audio: a?.codec_name || null, video: v.index, sound: a?.index ?? null,
     hdr: { smpte2084: 'PQ', 'arib-std-b67': 'HLG' }[v.color_transfer] || null, hevc: v.codec_name === 'hevc',
+    // Stereo normally leaves the subwoofer out. With so few speakers, it can be the only bass there is.
+    keepBass: /^[234]\.1/.test(a?.channel_layout || ''),
     copyAudio: a?.codec_name === 'aac' && a.profile === 'LC' && a.channels <= 2,
     // Browsers know Matroska as WebM, if it only has these inside.
     container: /\.(mp4|m4v|mov)$/i.test(path) ? 'video/mp4' : /\.(mkv|webm)$/i.test(path) && /^(av1|vp8|vp9)$/.test(v.codec_name) && /^(opus|vorbis|undefined)$/.test(a?.codec_name) ? 'video/webm' : null, vcodec: v.codec_name,
@@ -205,7 +207,7 @@ export function ffmpegArgs(film, quality, start, way) {
   }
   return ['-hide_banner', '-nostdin', '-v', 'error', ...input, '-copyts', '-i', film.path,
     '-map', `0:${film.video}`, ...(film.sound === null ? [] : ['-map', `0:${film.sound}`]), '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
-    ...picture, ...(film.copyAudio && copy ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-ac', '2', '-b:a', '192k']),
+    ...picture, ...(film.copyAudio && copy ? ['-c:a', 'copy'] : [...(film.keepBass ? ['-af', 'aresample=lfe_mix_level=0.5'] : []), '-c:a', 'aac', '-ac', '2', '-b:a', '192k']),
     '-output_ts_offset', String(SHIFT), '-avoid_negative_ts', 'disabled', '-use_editlist', '0', '-max_muxing_queue_size', '4096',
     '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof+frag_discont', 'pipe:1'];
 }
