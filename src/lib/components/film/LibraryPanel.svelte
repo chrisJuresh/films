@@ -8,9 +8,9 @@
   import QualitySwitch from '../QualitySwitch.svelte';
   import { api } from '$lib/api.js';
   import { compressedOnly, confirmAction } from '$lib/stores.js';
-  import { displayTitle, fileSize, qualityName, timeLeft } from '$lib/util.js';
-  import { isApp, modern, hasMpv, saves, saveFolder, folderName, saveToPc, cancelSave, removeSave, moveSave, showInFolder,
-    chooseSaveFolder, useAppFolder, playInApp } from '$lib/desktop.js';
+  import { displayTitle, fileSize, folderName, inAppFolder, parentFolder, qualityName, sameFolder, timeLeft } from '$lib/util.js';
+  import { isApp, modern, hasMpv, saves, saveFolder, recentFolders, saveToPc, saveElsewhere, cancelSave, removeSave, moveItems, showInFolder,
+    chooseSaveFolder, playInApp } from '$lib/desktop.js';
 
   let { film, library, resume = 0, onplay, onchoose } = $props();
   let now = $derived(library.now);
@@ -32,10 +32,12 @@
   ].filter((w) => w && w.needs !== false));
 
   /* ---- saving to this PC (desktop app) ---- */
-  let folders = $derived([                           // only chooses where; the button next to it saves
-    { label: 'The app’s own folder', icon: 'hdd', checked: !$saveFolder, act: useAppFolder },
-    $saveFolder && { label: folderName($saveFolder), hint: $saveFolder, icon: 'folder', checked: true, act: () => {} },
-    { label: 'Another folder…', hint: 'For this film and the ones after it', icon: 'folder', act: chooseSaveFolder }
+  const RESTART = 'Starts again from the beginning';   // a half-saved film can't change folder
+  let folders = $derived([                           // each saves this film there; the last changes what the button does
+    ...$recentFolders.map((dir) => ({ label: `Save to ${folderName(dir)}`, hint: save?.state === 'partial' && !sameFolder(parentFolder(save.path), dir) ? RESTART : dir, icon: 'folder', checked: sameFolder(dir, $saveFolder), act: () => saveToPc(film, dir) })),
+    { label: 'Save to the app’s own folder', hint: save?.state === 'partial' && !inAppFolder(save.path) && RESTART, icon: 'hdd', checked: !$saveFolder, act: () => saveToPc(film, '') },
+    { label: 'Save to another folder…', hint: save?.state === 'partial' ? RESTART : 'Just this film', icon: 'external', act: () => saveElsewhere(film) },
+    { label: 'Change the usual folder…', hint: 'For films you save from now on', icon: 'hdd', act: chooseSaveFolder }
   ]);
 
   /* ---- downloading to the library ---- */
@@ -121,10 +123,12 @@
   {/if}
   {#if now.replacing}<button class="btn quiet" onclick={cancel} disabled={library.busy}>Cancel replacement</button>{/if}
 
-  {#if isApp && saved}
+  {#if isApp && save?.state === 'moving'}
+    {@render working(`Moving ${save.pct || 0}%`, save.pct)}
+  {:else if isApp && saved}
     <Menu label="The copy saved on this PC" text="On this PC" icon="hdd" triggerClass="btn" items={[
       { label: 'Show in folder', icon: 'folder', act: () => showInFolder(save.path) },
-      { label: 'Move to another folder…', icon: 'external', act: () => moveSave(id) },
+      ...moveItems(id, save.path, $recentFolders),
       $modern && { label: 'Delete from this PC', icon: 'trash', danger: true, act: () => removeSave(id, displayTitle(film.title)) }]} />
   {:else if isApp && save?.state === 'saving'}
     {@render working(`Saving to PC ${save.pct || 0}%`, save.pct)}
@@ -132,7 +136,7 @@
   {:else if isApp && watchable}
     <div class="split joined">
       <button class="btn" onclick={() => saveToPc(film)} title="Save into {$saveFolder || 'the app’s own folder'}"><Icon name="hdd" size={16} /> {save?.state === 'partial' ? 'Finish saving' : save?.state === 'failed' ? 'Try saving again' : 'Save to PC'}</button>
-      <Menu label="Where to save it" triggerClass="btn caret" items={folders} />
+      <Menu label="Save it somewhere else" triggerClass="btn caret" items={folders} />
     </div>
   {:else if watchable && now.state === 'ready'}
     <a class="btn" href="/api/file/{id}{smaller ? '?copy=1' : $compressedOnly ? '?copy=soon' : ''}" download title="Download the file to this device{now.file?.size ? ` (${fileSize(smaller ? copy.size : now.file.size)})` : ''}"><Icon name="download" size={16} /> Save a copy</a>

@@ -8,6 +8,8 @@ commands.allow = [
   "player_info",
   "open_in_player",
   "open_external",
+  "find_update",
+  "install_update",
   "check_update",
   "site_reachable",
   "local_file",

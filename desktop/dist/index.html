@@ -37,7 +37,8 @@
   p { color: var(--muted); }
   .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin-top: 20px; }
   /* Room for one line, so a message appearing moves nothing. */
-  #status { min-height: 1.5em; margin-top: 12px; font-size: 13px; }
+  #status, #updating { min-height: 1.5em; font-size: 13px; }
+  #status { margin-top: 12px; }
 
   button {
     font: inherit; font-weight: 600; color: var(--text); background: transparent; cursor: pointer;
@@ -60,6 +61,7 @@
 <body>
   <div id="splash" class="wordmark" role="status" aria-label="Opening Film Index">FILM INDEX</div>
   <div id="bar" class="bar" aria-hidden="true"></div>
+  <p id="updating" role="status"></p>
 
   <main id="offline" hidden>
     <div class="wordmark">FILM INDEX</div>
@@ -82,19 +84,34 @@
   const invoke = window.__TAURI__?.core?.invoke;
   const openSite = () => location.replace(SITE);
 
-  let timer, checking = false;
+  const siteUp = () => invoke('site_reachable').catch(() => false);
 
-  async function check(byHand) {
+  let timer, checking = true;   // until the update is out of the way
+
+  // A new version of the app installs itself before anything else opens.
+  async function start() {
+    let up = siteUp();
+    const version = await invoke('find_update').catch(() => null);
+    if (version) {
+      $('updating').textContent = `Updating to version ${version}…`;
+      await invoke('install_update').catch(() => {});
+      $('updating').textContent = '';
+      up = siteUp();   // still here, so it failed: carry on without it
+    }
+    checking = false;
+    check(false, up);
+  }
+
+  async function check(byHand, up = siteUp()) {
     if (checking) return;
     checking = true;
     clearTimeout(timer);
     if (byHand) { $('status').textContent = 'Trying…'; showFilms(); }
-    const up = await invoke('site_reachable').catch(() => false);
-    if (up) return openSite();
+    if (await up) return openSite();
     checking = false;
     if ($('offline').hidden) {
       await showFilms();
-      $('splash').hidden = $('bar').hidden = true;
+      $('splash').hidden = $('bar').hidden = $('updating').hidden = true;
       $('offline').hidden = false;
     }
     if (byHand) $('status').textContent = 'Still no answer.';
@@ -144,7 +161,7 @@
     $('retry').onclick = () => check(true);
     $('anyway').onclick = openSite;
     addEventListener('online', () => check());
-    check();
+    start();
   } else {
     openSite();   // not in the app
   }

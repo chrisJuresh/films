@@ -6,8 +6,8 @@
   import Menu from '$lib/components/Menu.svelte';
   import { api } from '$lib/api.js';
   import { confirmAction, toast } from '$lib/stores.js';
-  import { displayTitle, fileSize, resumeFrom } from '$lib/util.js';
-  import { cancelSave, isApp, lastPlayed, modern, moveSave, openSaveFolder, playInApp, refreshSaves, removeSave, saves, saveToPc, showInFolder } from '$lib/desktop.js';
+  import { displayTitle, fileSize, folderName, inAppFolder, parentFolder, resumeFrom, sameFolder } from '$lib/util.js';
+  import { cancelSave, chooseSaveFolder, isApp, lastPlayed, modern, moveItems, openSaveFolder, playInApp, recentFolders, refreshSaves, removeSave, saveFolder, saves, saveToPc, setSaveFolder, showInFolder } from '$lib/desktop.js';
 
   let { data } = $props();
   let findPosters = $derived(!!data.meta.tmdb);
@@ -47,9 +47,15 @@
   });
   const describe = (s) => ({
     saving: `Saving to this PC · ${s.pct || 0}%`, moving: `Moving · ${s.pct || 0}%`, failed: `Couldn’t save: ${s.error}`,
-    partial: `Stopped partway${s.size ? ` · ${fileSize(s.size)} saved so far` : ''}`, saved: fileSize(s.size) || 'Saved'
+    partial: `Stopped partway${s.size ? ` · ${fileSize(s.size)} saved so far` : ''}`,
+    saved: [fileSize(s.size) || 'Saved', s.path && (inAppFolder(s.path) ? 'The app’s own folder' : folderName(parentFolder(s.path)))].filter(Boolean).join(' · ')
   })[s.state];
   const nameOf = (s) => (s.film ? displayTitle(s.film.title) : s.title || 'this film');
+  let folders = $derived([
+    { label: 'The app’s own folder', icon: 'hdd', checked: !$saveFolder, act: () => setSaveFolder('') },
+    ...$recentFolders.map((dir) => ({ label: folderName(dir), hint: dir, icon: 'folder', checked: sameFolder(dir, $saveFolder), act: () => setSaveFolder(dir) })),
+    { label: 'Another folder…', icon: 'external', act: chooseSaveFolder }
+  ]);
   // Where mpv has just stopped.
   $effect(() => { if ($lastPlayed && films[$lastPlayed.id]) films[$lastPlayed.id].position = $lastPlayed.position; });
 
@@ -158,6 +164,7 @@
     <section>
       <h2>On this PC {#if local.length}<span>{local.length}{localBytes ? ` · ${fileSize(localBytes)}` : ''}</span>{/if}
         <button class="btn small quiet" onclick={openSaveFolder}><Icon name="folder" size={14} /> Open folder</button></h2>
+      <div class="where">New films are saved in <Menu label="Where new films are saved" text={$saveFolder ? folderName($saveFolder) : 'The app’s own folder'} icon="folder" triggerClass="btn small" items={folders} /></div>
       {#if local.length}
         <ul>
           {#each local as s (s.id)}
@@ -167,7 +174,7 @@
                 <button class="btn small" onclick={() => playInApp(s.film || { id_tspdt: s.id, title: s.title || 'Film' }, { resume: s.film ? resumeFrom(s.film.position, s.film.length_min, s.film.duration) : 0 })}><Icon name="play" size={13} /> Watch</button>
                 <Menu label="More" icon="more" triggerClass="btn small quiet" align="right" items={[
                   { label: 'Show in folder', icon: 'folder', act: () => showInFolder(s.path) },
-                  { label: 'Move to another folder…', icon: 'external', act: () => moveSave(s.id) },
+                  ...moveItems(s.id, s.path, $recentFolders),
                   $modern && { label: 'Delete from this PC', icon: 'trash', danger: true, act: () => removeSave(s.id, nameOf(s)) }]} />
               {:else if s.state === 'saving'}
                 {#if $modern}<button class="btn small quiet" onclick={() => cancelSave(s.id)}>Cancel</button>{/if}
@@ -189,6 +196,7 @@
   h2 span { font: 400 13px var(--font-sans); color: var(--muted); font-variant-numeric: tabular-nums; }
   h2 .btn { margin-left: auto; font-family: var(--font-sans); }
   .hint { margin: -6px 0 13px; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+  .where { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; margin: -4px 0 14px; color: var(--muted); font-size: 13.5px; }
   ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
   .held { display: inline-flex; align-items: center; gap: 6px; color: var(--warn); }
   .lede a { color: var(--accent); }

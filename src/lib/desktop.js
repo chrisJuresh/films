@@ -4,7 +4,7 @@
 import { writable, derived, get } from 'svelte/store';
 import { api } from './api.js';
 import { compressedOnly, confirmAction, toast } from './stores.js';
-import { displayTitle } from './util.js';
+import { displayTitle, folderName, inAppFolder, parentFolder, sameFolder, withFolder } from './util.js';
 
 const tauri = typeof window === 'undefined' ? null : window.__TAURI__;
 export const isApp = !!tauri?.core?.invoke;
@@ -49,16 +49,32 @@ export async function refreshSaves() {
 }
 
 export const saveFolder = writable(stored('films-save-dir') || '');   // '' = the app's own folder
-export const folderName = (path) => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
-const setFolder = (dir) => { saveFolder.set(dir); store('films-save-dir', dir || null); };
-export const useAppFolder = () => { setFolder(''); toast('New films will be saved in the app’s own folder.'); };
+/** Folders films have been saved or moved to, latest first, to pick from without browsing. */
+export const recentFolders = writable(readFolders());
+function readFolders() {
+  try { return JSON.parse(stored('films-folders')).filter((f) => f && typeof f === 'string'); }
+  catch { return [stored('films-save-dir')].filter(Boolean); }
+}
+const remember = (dir) => recentFolders.update((all) => {
+  const next = withFolder(all, dir);
+  store('films-folders', JSON.stringify(next));
+  return next;
+});
+const placeName = (dir) => (dir ? `“${folderName(dir)}”` : 'the app’s own folder');
+/** Where new films go from now on; '' for the app's own folder. */
+export function setSaveFolder(dir) {
+  saveFolder.set(dir);
+  store('films-save-dir', dir || null);
+  if (dir) remember(dir);
+  toast(`New films will be saved in ${placeName(dir)}.`);
+}
 async function pickFolder() {
   try { return await invoke('pick_folder'); }
   catch (e) { toast(`Couldn’t open the folder picker: ${reason(e)}`, 'error'); return null; }
 }
 export async function chooseSaveFolder() {
   const dir = await pickFolder();
-  if (dir) { setFolder(dir); toast(`New films will be saved in “${folderName(dir)}”.`); }
+  if (dir) setSaveFolder(dir);
 }
 
 /* mpv and the downloader sign in to Cloudflare with a service token, if there is one. */
@@ -74,16 +90,19 @@ async function sourceUrl(id) {
   return new URL(`/api/source/${id}${which}`, location.origin).href;
 }
 
-export async function saveToPc(film) {
+/** Save a film in the usual folder, or just this one in `dir` ('' for the app's own folder). */
+export async function saveToPc(film, dir) {
   const id = film.id_tspdt, title = displayTitle(film.title);
   setSave(id, { state: 'saving', pct: 0, error: null, title });
   try {
+    if (dir !== undefined && get(modern)) await dropPartElsewhere(id, dir);
     const { cfId, cfSecret } = await auth();
     const path = await invoke('download_to_pc', {
-      url: await sourceUrl(id), id, ext: 'mkv', dest: get(saveFolder) || null, cfId, cfSecret,
+      url: await sourceUrl(id), id, ext: 'mkv', dest: (dir ?? get(saveFolder)) || null, cfId, cfSecret,
       title: film.year ? `${title} (${film.year})` : title
     });
     setSave(id, { state: 'saved', path, error: null });
+    if (dir) remember(dir);
     toast(`“${title}” is saved on this PC. It’ll play without the internet now.`, 'ok');
     refreshSaves();
   } catch (e) {
@@ -91,6 +110,15 @@ export async function saveToPc(film) {
     setSave(id, { state: 'failed', error: reason(e) });
     toast(`Couldn’t save “${title}”: ${reason(e)}`, 'error');
   }
+}
+/** An unfinished save always carries on where it is, so for another folder it has to start again. */
+async function dropPartElsewhere(id, dir) {
+  const part = (await invoke('local_downloads')).find((f) => f.id === id && f.complete === false);
+  if (part && !(dir ? sameFolder(parentFolder(part.path), dir) : inAppFolder(part.path))) await invoke('cancel_download', { id });
+}
+export async function saveElsewhere(film) {
+  const dir = await pickFolder();
+  if (dir) saveToPc(film, dir);
 }
 export const cancelSave = (id) => invoke('cancel_download', { id }).catch((e) => toast(`Couldn’t stop it: ${reason(e)}`, 'error'));
 /** Delete a saved film, after asking. Anything half-saved goes without a question. */
@@ -106,19 +134,26 @@ export async function removeSave(id, title) {
   try { await invoke(whole ? 'delete_local_file' : 'cancel_download', { id }); dropSave(id); toast('Deleted from this PC.', 'ok'); }
   catch (e) { toast(`Couldn’t delete it: ${reason(e)}`, 'error'); }
 }
-export async function moveSave(id) {
-  const destDir = await pickFolder();
+/** Move a saved film to `destDir`, or to a folder picked now. */
+export async function moveSave(id, destDir = null) {
+  destDir ||= await pickFolder();
   if (!destDir) return;
   setSave(id, { state: 'moving', pct: 0 });
   try {
     const path = await invoke('move_local_file', { id, destDir });
     setSave(id, { state: 'saved', path });
-    toast(`Moved to ${folderName(destDir)}.`, 'ok');
+    remember(destDir);
+    toast(`Moved to ${placeName(destDir)}.`, 'ok');
   } catch (e) {
     setSave(id, { state: 'saved' });
     toast(`Couldn’t move it: ${reason(e)}`, 'error');
   }
 }
+/** Menu items that move a saved film: one per folder in `folders` it isn't in, and any other. */
+export const moveItems = (id, path, folders) => [
+  ...folders.filter((dir) => !sameFolder(dir, parentFolder(path))).map((dir) => ({ label: `Move to ${folderName(dir)}`, hint: dir, icon: 'folder', act: () => moveSave(id, dir) })),
+  { label: 'Move to another folder…', icon: 'external', act: () => moveSave(id) }
+];
 /** Tell the app what its older saves are called, for its offline page. */
 async function nameSaves() {
   const ids = Object.entries(get(saves)).filter(([, s]) => !s.title).map(([id]) => id);
@@ -128,7 +163,15 @@ async function nameSaves() {
   await invoke('name_local_files', { titles });
 }
 export const showInFolder = (path) => invoke('reveal_file', { path }).catch((e) => toast(`Couldn’t open the folder: ${reason(e)}`, 'error'));
-export const openSaveFolder = () => invoke('open_downloads_dir').catch((e) => toast(`Couldn’t open the folder: ${reason(e)}`, 'error'));
+/** Open the folder new films go to. The app can only open its own folder or show a file
+ *  in its folder, so for any other show a film that's in it, or failing that the folder itself. */
+export function openSaveFolder() {
+  const dir = get(saveFolder);
+  if (!dir) return invoke('open_downloads_dir').catch((e) => toast(`Couldn’t open the folder: ${reason(e)}`, 'error'));
+  const inside = Object.values(get(saves)).find((s) => s.state === 'saved' && s.path && sameFolder(parentFolder(s.path), dir));
+  return invoke('reveal_file', { path: inside?.path || dir })
+    .catch(() => toast(`Couldn’t open ${placeName(dir)}. Is its drive connected?`, 'error'));
+}
 
 /* ---- playing ---- */
 export const hasMpv = writable(true);                // until we know otherwise
