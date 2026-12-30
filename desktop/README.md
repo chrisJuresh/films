@@ -38,6 +38,8 @@ fetches each part of the film once, for watching and saving alike.
   if it takes that to play through. It is deleted when mpv closes, or when the app next opens.
 - An unfinished save is a `.saving` file, which can have gaps. The `.part` files of version 0.3 have
   none, and carry on as `.saving` files.
+- If the site sends another file than the one a save is of, that may be for a moment, so the save only
+  starts over once the site has sent the same other file for a minute.
 - If the window is closed while mpv plays, the app stays out of sight until mpv closes. Opening the
   app again brings the window back: there is only ever one copy.
 - If any of this fails, mpv plays from the site, as in version 0.3. The film is then downloaded twice
@@ -59,7 +61,8 @@ cd src-tauri && cargo test
 
 `cargo test real_mpv -- --ignored --nocapture` plays a film in a real mpv from a slow test server.
 Set `FILMS_TEST_MPV` to the mpv program and `FILMS_TEST_FILM` to a film of about 100 s and 1 MB/s. With
-`FILMS_TEST_OTHER_DRIVE` set to a folder on another drive, `cargo test` also moves films between drives.
+`FILMS_TEST_OTHER_DRIVE` set to a folder on another drive, `cargo test` also moves films between drives,
+and with `FILMS_TEST_NO_GAPS_DRIVE` set to one on an exFAT drive, it checks that the app notices.
 
 Windows uses `src-tauri/windows.ico` instead, which is in git. Up to 40 px it holds the simpler drawing in
 `windows-small.svg`, drawn again for each size so its edges fall on whole pixels, and from 48 px the

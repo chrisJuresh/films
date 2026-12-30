@@ -13,7 +13,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::film::{Film, Read};
 use crate::lock;
-use crate::source::Source;
+use crate::source::{Source, Stop};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const LONGEST_REQUEST: u64 = 16 * 1024;
@@ -214,10 +214,14 @@ async fn pass_on(
     let mut failures = 0;
     while at < end && film.is_straight() {
         let begun = at;
-        if let Ok(mut answer) = source.get(at, end).await {
-            if answer.start != at || !answer.same_file(Some(film.total), film.tag.as_deref()) {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
+        let answer = source.get(at, end).await.and_then(|answer| {
+            source.check(&answer, film.total, film.tag.as_deref())?;
+            Ok(answer)
+        });
+        if matches!(answer, Err(Stop::Changed)) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if let Some(mut answer) = answer.ok().filter(|answer| answer.start == at) {
             while let Ok(Some(chunk)) = answer.chunk().await {
                 let chunk = chunk.as_ref();
                 let chunk = &chunk[..chunk.len().min((end - at) as usize)];
