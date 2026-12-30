@@ -109,7 +109,10 @@ test('languages, titles and fonts come along', async (t) => {
   await run('ffmpeg', encodeArgs(await probe(src), src, out, 30));
   const made = await probe(out);
   assert.deepEqual(made.streams.map((s) => (s.codec_type === 'attachment' ? 'attachment' : s.codec_name)), ['av1', 'opus', 'opus', 'subrip', 'attachment']);
-  assert.deepEqual([made.streams[1].tags.language, made.streams[2].tags.title, made.streams[3].tags.language, made.streams[4].tags.filename], ['fre', 'Commentary', 'eng', 'f.ttf']);
+  assert.deepEqual([made.streams[1].tags.language, made.streams[2].tags.title, made.streams[3].tags.language], ['fre', 'Commentary', 'eng']);
+  const font = (info) => info.streams[4].tags.filename;               // ffmpeg on Windows names it by its full path
+  assert.match(font(made), /f\.ttf$/);
+  assert.equal(font(made), font(await probe(src)));
 });
 
 test('a download that comes back for more never gets the rest of another file', async () => {
