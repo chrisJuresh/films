@@ -20,10 +20,9 @@ import { fragmentReader } from './fragments.js';
 import { VAAPI_DEVICE } from './media.js';
 import { hdrTable } from './hdr.js';
 
-const SEGMENT_SECONDS = 4;                                // or a little more, for the untouched picture
-const CONVERTED_SECONDS = 2;                              // converting takes a while, so make the first piece short
+const SEGMENT_SECONDS = 2;                                // or a little more. A skip has to wait for a whole one
 const MAX_GAP = 20;                                       // keyframes further apart than this make skipping slow
-const AHEAD_SECONDS = 12, AHEAD_BYTES = 96e6;          // how far to work ahead of the viewer
+const AHEAD = 6, AHEAD_BYTES = 96e6;                      // how far to work ahead of the viewer
 const MAX_SESSIONS = 6, IDLE_MS = 60_000;
 const SHIFT = 10;                                         // keeps every time positive; players only look at differences
 
@@ -62,7 +61,7 @@ export function cutAt(keyframes, duration) {
   }
   return duration - keyframes.at(-1) > MAX_GAP ? null : starts;
 }
-const cutEvenly = (duration) => Array.from({ length: Math.max(1, Math.ceil((duration - 1.5) / CONVERTED_SECONDS)) }, (_, i) => i * CONVERTED_SECONDS);
+const cutEvenly = (duration) => Array.from({ length: Math.max(1, Math.ceil((duration - 1.5) / SEGMENT_SECONDS)) }, (_, i) => i * SEGMENT_SECONDS);
 
 async function keyframesOf(path) {
   if (/\.(mkv|webm)$/i.test(path)) return matroskaKeyframes(path);
@@ -217,7 +216,7 @@ export function ffmpegArgs(film, quality, start, way) {
     picture.push('-vf', steady + filter, ...(way === 'processor' ? ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21'] : ['-c:v', 'h264_vaapi', '-b:v', String(most * 0.7)]),
       '-maxrate', String(most), '-bufsize', String(most * 2),
       ...(film.hdr || film.dolbyOnly ? ['-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709'] : []),
-      '-profile:v', 'high', '-g', '600', '-force_key_frames', `expr:gte(t,n_forced*${CONVERTED_SECONDS})`);
+      '-profile:v', 'high', '-g', '600', '-force_key_frames', `expr:gte(t,n_forced*${SEGMENT_SECONDS})`);
   }
   return ['-hide_banner', '-nostdin', '-v', 'error', ...input, '-copyts', '-i', film.path,
     '-map', `0:${film.video}`, ...(film.sound === null ? [] : ['-map', `0:${film.sound}`]), '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
@@ -242,8 +241,7 @@ class Session {
   get failed() { return !!this.#ended?.error; }
   get position() { return this.#cuts[this.#wanted]; }
   /** Is this segment here already, or about to be? Otherwise it's quicker to start again from it. */
-  covers(n) { return this.#ready.has(n) || (n >= this.#making && n <= Math.max(this.#making, this.#wanted) + this.#ahead); }
-  get #ahead() { return AHEAD_SECONDS / (this.quality === 'original' ? SEGMENT_SECONDS : CONVERTED_SECONDS); }
+  covers(n) { return this.#ready.has(n) || (n >= this.#making && n <= Math.max(this.#making, this.#wanted) + AHEAD); }
 
   #start() {
     const converting = this.quality !== 'original';
@@ -300,7 +298,7 @@ class Session {
   #pace() {
     let ahead = 0, bytes = 0;
     for (const [n, segment] of this.#ready) if (n > this.#wanted) { ahead++; bytes += segment.length; }
-    if (ahead >= this.#ahead || (ahead && bytes >= AHEAD_BYTES)) this.#proc.stdout.pause(); else this.#proc.stdout.resume();
+    if (ahead >= AHEAD || (ahead && bytes >= AHEAD_BYTES)) this.#proc.stdout.pause(); else this.#proc.stdout.resume();
   }
   #tell() { for (const look of [...this.#waiting]) look(); }
   #until(have) {
