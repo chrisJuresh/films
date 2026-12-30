@@ -2,12 +2,11 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { bestLevel } from '../src/lib/quality.js';
 import { matroskaKeyframes } from '../src/lib/server/matroska.js';
-import { codecName, cutAt, directType, filmFile, headerFor, masterPlaylist, playlist, qualities, segmentFor, stopPlaying } from '../src/lib/server/streaming.js';
+import { codecName, cutAt, directType, filmFile, headerFor, masterPlaylist, onConverting, playlist, segmentFor, stopPlaying, versions } from '../src/lib/server/streaming.js';
 
 const skip = spawnSync('ffmpeg', ['-version']).status !== 0 && 'ffmpeg is not installed';
 const dir = mkdtempSync(join(tmpdir(), 'films-stream-'));
@@ -37,16 +36,6 @@ test('cut points are at least a few seconds apart, and unusable keyframes are re
   assert.equal(cutAt(null, 20), null);
 });
 
-test('a slow moment moves the picture down one step, and it can come back', () => {
-  const levels = [{ maxBitrate: 5e6 }, { maxBitrate: 12e6 }, { maxBitrate: 32e6 }];      // 720, 1080 and an HDR original
-  assert.equal(bestLevel(levels, 60e6, { now: 2 }), 2);
-  assert.equal(bestLevel(levels, 30e6, { now: 2 }), 1);
-  assert.equal(bestLevel(levels, 40e6, { now: 1 }), 1);                    // not much to spare
-  assert.equal(bestLevel(levels, 60e6, { now: 1 }), 2);
-  assert.equal(bestLevel(levels, 1e6, { now: 1 }), 0);
-  assert.equal(bestLevel([...levels.slice(0, 2), { maxBitrate: 32e6, fragmentError: 1 }], 60e6, { now: 1 }), 1);
-});
-
 test('formats are described the way browsers name them', () => {
   assert.equal(codecName({ codec_name: 'h264', profile: 'High', level: 41 }), 'avc1.640029');
   assert.equal(codecName({ codec_name: 'h264', profile: 'High 10', level: 41, pix_fmt: 'yuv420p10le' }), null);
@@ -56,8 +45,9 @@ test('formats are described the way browsers name them', () => {
 
 test('an mkv is cut at its own keyframes, and every segment is where the playlist says', { skip }, async () => {
   const film = await filmFile(mkv);
-  const keyframes = await matroskaKeyframes(mkv);
-  near(keyframes[0], 0); near(keyframes[1], 5.005);
+  const keyframes = await matroskaKeyframes(mkv), whole = readFileSync(mkv);
+  near(keyframes.times[0], 0); near(keyframes.times[1], 5.005);
+  for (const place of keyframes.bytes) assert.equal(whole.readUInt32BE(place), 0x1f43b675);      // each really is a cluster
   assert.equal(film.codec, 'avc1.64000d');
   assert.equal(directType(film), null);
   const list = playlist(film, 'original', '?player=p');
@@ -95,8 +85,9 @@ test('an mp4 whose sound browsers can’t play keeps its picture too', { skip },
 test('a film no browser can show is converted, here without a graphics chip', { skip }, async () => {
   const film = await filmFile(avi);
   assert.equal(film.cuts, null);
-  assert.deepEqual(qualities(film).map((q) => q.name), ['1080']);             // it's tiny: nothing smaller to offer
-  assert.match(masterPlaylist(film), /RESOLUTION=320x240,CODECS="avc1\.640028,mp4a\.40\.2"/);
+  assert.deepEqual(versions(film).map((v) => v.name), ['720']);              // it's tiny: nothing larger to offer
+  assert.match(masterPlaylist(film, '720', '?file=copy'), /RESOLUTION=320x240,CODECS="avc1\.64001f,mp4a\.40\.2".*\n720\.m3u8\?file=copy\n$/);
+  assert.equal(masterPlaylist(film, 'original'), undefined);
   const header = await headerFor('player-3', film, '1080', 21);
   for (const n of [10, 11, 1]) {
     const { video } = times(header, await segmentFor('player-3', film, '1080', n));
@@ -106,6 +97,21 @@ test('a film no browser can show is converted, here without a graphics chip', { 
   stopPlaying('player-3');
 });
 
+test('only versions smaller than the film are made, in its own shape', () => {
+  const sizes = (width, height) => versions({ width, height, cuts: [0], sent: 1, codec: 'x' }).map((v) => `${v.name} ${v.width}x${v.height}`);
+  assert.deepEqual(sizes(3840, 1600), ['original 3840x1600', '1440 2560x1066', '1080 1920x800', '720 1280x534']);
+  assert.deepEqual(sizes(1920, 1080), ['original 1920x1080', '1080 1920x1080', '720 1280x720']);
+  assert.deepEqual(sizes(720, 576), ['original 720x576', '720 720x576']);
+});
+
+test('the profile says where in the file each moment is', { skip }, async () => {
+  const { profile: { times, bytes } } = await filmFile(mkv);
+  assert.equal(times[0], 0); assert.equal(bytes[0], 0);
+  near(times.at(-1), 60, 0.2); assert.equal(bytes.at(-1), readFileSync(mkv).length);
+  assert.ok(times.length >= 5 && times.length === bytes.length);
+  for (let i = 1; i < times.length; i++) assert.ok(times[i] > times[i - 1] && bytes[i] > bytes[i - 1]);
+});
+
 test('stopping while a segment is being made lets go of the request', { skip }, async () => {
   const film = await filmFile(avi);
   const waiting = segmentFor('player-4', film, '1080', 3);
@@ -113,12 +119,36 @@ test('stopping while a segment is being made lets go of the request', { skip }, 
   await assert.rejects(waiting, /moved on/);
 });
 
-test('a player can ask for another quality while the first is still coming', { skip }, async () => {
-  const film = await filmFile(mkv);
-  const [segment, header] = await Promise.all([segmentFor('player-1', film, 'original', 4), headerFor('player-1', film, '720')]);
-  assert.ok(segment.length && header.length);
-  const { video } = times(header, await segmentFor('player-1', film, '720', 5));
-  near(video[0], 10);
+test('other work is asked to make way only while someone waits for a conversion', { skip }, async () => {
+  const film = await filmFile(avi), copied = await filmFile(mkv), said = [];
+  stopPlaying('player-3');
+  onConverting((on) => said.push(on));
+  await segmentFor('player-1', copied, 'original', 0);
+  assert.deepEqual(said, []);                                                // copying is no work
+  const first = segmentFor('player-1', film, '720', 2);
+  assert.deepEqual(said, [true]);                                            // at once, before it starts
+  await first;
+  assert.deepEqual(said, [true, false]);
+  await new Promise((done) => setTimeout(done, 500));
+  for (const n of [3, 4, 5]) await segmentFor('player-1', film, '720', n);    // these were ready
+  assert.deepEqual(said, [true, false]);
+  const [a, b] = [segmentFor('player-1', film, '720', 25), segmentFor('player-2', film, '1080', 20)];
+  assert.deepEqual(said, [true, false, true]);
+  stopPlaying('player-1');
+  await assert.rejects(a);
+  assert.equal(said.length, 3);                                              // the other one still waits
+  stopPlaying('player-2');
+  await assert.rejects(b);
+  assert.deepEqual(said, [true, false, true, false]);
+  await assert.rejects(segmentFor('player-1', { ...film, path: join(dir, 'gone.avi') }, '720', 0));
+  assert.equal(said.at(-1), false);                                          // also when it fails
+  onConverting(() => {});
+});
+
+test('a player that asks for another quality lets go of the first', { skip }, async () => {
+  const film = await filmFile(avi), first = segmentFor('player-1', film, '720', 4);
+  const [segment] = await Promise.all([segmentFor('player-1', film, '1080', 5), assert.rejects(first, /moved on/)]);
+  near(times(await headerFor('player-1', film, '1080'), segment).video[0], 10);
   stopPlaying('player-1');
 });
 

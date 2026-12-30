@@ -31,7 +31,7 @@ It runs on my home server at **films.chrisj.uk**, behind a Cloudflare Tunnel wit
 
 **Playback**
 
-- **In the browser**: plays the file directly when the browser can open it. Anything else is streamed as HLS, and you can skip anywhere: the picture is sent untouched if the browser can show it (H.264, HEVC, AV1) with only the sound converted, and otherwise converted on the Intel iGPU (VAAPI). It steps down to 1080p or 720p on slower connections.
+- **In the browser**: plays the file directly when the browser can open it. Anything else is streamed as HLS, and you can skip anywhere: the picture is sent untouched if the browser can show it (H.264, HEVC, AV1) with only the sound converted, and otherwise converted on the Intel iGPU (VAAPI). It picks one quality before starting (the original, 1440p, 1080p or 720p, or choose your own in the player), waits until the rest will play through at your connection's speed, and never changes it on the way.
 - **Compressed copies**: every film gets one by itself, as small as it can be while looking and sounding the same (AV1 with its quality checked against the original by VMAF, Opus, all subtitles). A switch in the sidebar decides, per account, whether you watch and save those or the originals.
 - **In mpv** via the desktop app: streams the file as it is, authenticates through Cloudflare Access automatically, resumes where you left off, and reports the position back so your watched-% stays in sync.
 - **Offline**: "Save to PC" downloads the film to any folder (and moves it between folders and drives later) with resume-after-disconnect (HTTP Range), retry, and app-wide progress.

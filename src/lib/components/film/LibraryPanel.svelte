@@ -9,7 +9,7 @@
   import { api } from '$lib/api.js';
   import { compressedOnly, confirmAction } from '$lib/stores.js';
   import { displayTitle, fileSize, folderName, inAppFolder, parentFolder, qualityName, sameFolder, timeLeft } from '$lib/util.js';
-  import { isApp, modern, hasMpv, saves, saveFolder, recentFolders, saveToPc, saveElsewhere, cancelSave, removeSave, moveItems, showInFolder,
+  import { isApp, modern, hasMpv, shares, saves, saveFolder, recentFolders, saveToPc, saveElsewhere, cancelSave, removeSave, moveItems, showInFolder,
     chooseSaveFolder, playInApp } from '$lib/desktop.js';
 
   let { film, library, resume = 0, onplay, onchoose } = $props();
@@ -28,7 +28,7 @@
   let ways = $derived([
     resume > 0 && (!outside || $hasMpv) && { label: 'Start from the beginning', icon: 'rotate', act: () => play({ resume: 0 }) },
     outside && $hasMpv && { label: 'Open in my default player', hint: 'The app Windows uses for video files', icon: 'external', act: () => play({ player: 'default' }), needs: saved },
-    outside && (watch.original || watch.copy) && { label: 'Play in this window', hint: 'Without opening mpv', icon: 'video', act: () => play({ window: true }) }
+    outside && (watch.original || watch.copy) && { label: 'Play in this window', hint: save?.state === 'saving' ? 'Without opening mpv. This downloads it separately' : 'Without opening mpv', icon: 'video', act: () => play({ window: true }) }
   ].filter((w) => w && w.needs !== false));
 
   /* ---- saving to this PC (desktop app) ---- */
@@ -85,6 +85,7 @@
         if (isApp && !$hasMpv) return { warn: !saved, text: saved ? 'Saved on this PC. It opens in your usual video player; mpv would also remember where you stopped.' : 'Install mpv to play the original file in full quality.', link: ['Get mpv', 'https://mpv.io/installation/'] };
         const f = now.file;
         if (saved) return { good: true, text: list('Saved on this PC', fileSize(save.size)) };
+        if (save?.state === 'saving' && $shares) return { text: 'Saving to this PC. You can watch it meanwhile, without downloading it twice.' };
         if (smaller) return { good: true, text: list('In your library', 'compressed copy', `${fileSize(copy.size)} instead of ${fileSize(f?.size)}`) };
         return { good: true, text: list('In your library', qualityName(f?.quality), fileSize(f?.size)) };
       }

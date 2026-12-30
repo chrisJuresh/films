@@ -22,6 +22,7 @@ import { hdrTable } from './hdr.js';
 
 const SEGMENT_SECONDS = 2;                                // or a little more. A skip has to wait for a whole one
 const MAX_GAP = 20;                                       // keyframes further apart than this make skipping slow
+const MAX_PAIR = 145e6;                                   // bytes. Browsers have to hold two neighbouring segments
 const AHEAD = 6, AHEAD_BYTES = 96e6;                      // how far to work ahead of the viewer
 const MAX_SESSIONS = 6, IDLE_MS = 60_000;
 const SHIFT = 10;                                         // keeps every time positive; players only look at differences
@@ -76,6 +77,15 @@ async function lastPicture(path, video, keyframe) {
   const times = list.split('\n').map(parseFloat).filter((t) => t >= 0);
   return times.length && times.length < 600 ? times.reduce((a, b) => Math.max(a, b)) : null;
 }
+/** How the file's size is spread over the film: how many `bytes` in some `times` are, about every ten
+ *  seconds. Busy scenes can need twice the average, so players use it to see how far ahead to get. */
+function spread(index, duration, size) {
+  const times = [0], bytes = [0];
+  index?.bytes?.forEach((place, i) => {
+    if (index.times[i] - times.at(-1) >= 10 && place > bytes.at(-1) && place < size && index.times[i] < duration) { times.push(index.times[i]); bytes.push(place); }
+  });
+  return { times: [...times.map((t) => Math.round(t * 10) / 10), duration], bytes: [...bytes, size] };
+}
 /** When the picture ends, which can be well before the sound does. */
 function pictureEnd(v, duration, keyframes) {
   const [, h, m, s] = /^(\d+):(\d+):([\d.]+)/.exec(v.tags?.DURATION || v.tags?.['DURATION-eng'] || '') || [];
@@ -100,11 +110,18 @@ async function inspect(path, size) {
   const dolbyOnly = v.side_data_list?.some((d) => d.dv_profile === 5);
   const interlaced = /^(tt|bb|tb|bt)$/.test(v.field_order || '');     // browsers would show it with combed edges
   const codec = dolbyOnly || interlaced ? null : codecName(v);
-  const keyframes = codec ? await keyframesOf(path).catch(() => null) : null;
+  const index = await keyframesOf(path).catch(() => null), keyframes = index?.times;
   let end = pictureEnd(v, duration, keyframes);
   if (keyframes && end - keyframes.at(-1) > MAX_GAP) end = (await lastPicture(path, v.index, keyframes.at(-1)).catch(() => null)) ?? end;
-  const cuts = codec ? cutAt(keyframes, end) : null;
   const [n, d] = String(v.avg_frame_rate || '').split('/').map(Number);
+  const bitrate = Math.round((size * 8) / duration), alone = Number(v.tags?.BPS || v.tags?.['BPS-eng']);
+  // Untouched, only the picture is sent, with one small sound track: discs often have many large ones.
+  const sent = Math.min(bitrate, alone > 0 ? alone + 192e3 : Infinity);
+  let cuts = codec ? cutAt(keyframes, end) : null;
+  if (cuts && index.bytes) {
+    const places = cuts.map((t) => index.bytes[keyframes.indexOf(t)]);
+    if (places.some((place, i) => ((places[i + 2] ?? size) - place) * (sent / bitrate) > MAX_PAIR)) cuts = null;
+  }
   return {
     path, duration: end, dolbyOnly, interlaced, rate: steadyRate(v, interlaced), reorders: v.has_b_frames > 0, tag: v.codec_tag_string, height: v.height, width: v.width, codec, audio: a?.codec_name || null, video: v.index, sound: a?.index ?? null,
     hdr: { smpte2084: 'PQ', 'arib-std-b67': 'HLG' }[v.color_transfer] || null, hevc: v.codec_name === 'hevc',
@@ -113,7 +130,8 @@ async function inspect(path, size) {
     copyAudio: a?.codec_name === 'aac' && a.profile === 'LC' && a.channels <= 2,
     // Browsers know Matroska as WebM, if it only has these inside.
     container: /\.(mp4|m4v|mov)$/i.test(path) ? 'video/mp4' : /\.(mkv|webm)$/i.test(path) && /^(av1|vp8|vp9)$/.test(v.codec_name) && /^(opus|vorbis|undefined)$/.test(a?.codec_name) ? 'video/webm' : null, vcodec: v.codec_name,
-    fps: n > 0 && d > 0 ? n / d : 24, bitrate: Math.round((size * 8) / duration), cuts
+    fps: n > 0 && d > 0 ? n / d : 24, bitrate, cuts,
+    sent, profile: spread(index, duration, size)
   };
 }
 
@@ -141,25 +159,33 @@ export function directType(film) {
 
 /* ---------- playlists ---------- */
 
-// The most a converted picture may use, in bits a second, by its height.
-const limitFor = (height) => (height <= 576 ? 3e6 : height <= 720 ? 5e6 : 12e6);
+// The sizes a picture can be converted to, and what each may use at most, in bits a second.
+const SIZES = { 1440: [2560, 1440], 1080: [1920, 1080], 720: [1280, 720] };
+const limitFor = (size) => { const pixels = size.width * size.height; return pixels < 5e5 ? 3e6 : pixels < 1e6 ? 5e6 : pixels < 2.1e6 ? 12e6 : 18e6; };
 const cutsFor = (film, quality) => (quality === 'original' ? film.cuts : cutEvenly(film.duration));
 
-/** The versions on offer, best first. The player moves down if the connection can't keep up. */
-export function qualities(film, { original = true } = {}) {
-  const list = original && film.cuts ? [{ name: 'original', height: film.height, width: film.width, bandwidth: Math.round(film.bitrate * 1.3), codec: film.codec }] : [];
-  for (const height of [1080, 720]) {
-    const h = Math.min(height, film.height), bandwidth = limitFor(h);
-    if (list.length ? bandwidth > film.bitrate * 0.8 : height === 720 && film.height <= 576) continue;   // no smaller than what's there
-    list.push({ name: String(height), height: h, width: Math.round((film.width * h) / film.height / 2) * 2, bandwidth, codec: height === 720 ? 'avc1.64001f' : 'avc1.640028' });
-  }
-  return list;
+/** The picture's size when it has to fit in one of those. It is never made larger. */
+function fitted({ width, height }, quality) {
+  const [w, h] = SIZES[quality], scale = Math.min(1, w / width, h / height);
+  return { width: Math.round((width * scale) / 2) * 2, height: Math.round((height * scale) / 2) * 2, smaller: scale < 1 };
 }
 
-export function masterPlaylist(film, options, query = '') {
-  const sound = film.sound === null ? '' : ',mp4a.40.2';
-  return ['#EXTM3U', '#EXT-X-VERSION:7', ...qualities(film, options).flatMap((q) =>
-    [`#EXT-X-STREAM-INF:BANDWIDTH=${q.bandwidth},RESOLUTION=${q.width}x${q.height},CODECS="${q.codec}${sound}",VIDEO-RANGE=${(q.name === 'original' && film.hdr) || 'SDR'}`, `${q.name}.m3u8${query}`])].join('\n') + '\n';
+/** The versions on offer, best first: the untouched picture, if it can be cut, and converted ones. */
+export function versions(film) {
+  const sizes = ['1440', '1080', '720'].map((name) => ({ name, ...fitted(film, name) }));
+  const converted = sizes.filter((size, i) => size.smaller || !sizes[i + 1] || sizes[i + 1].smaller);       // one at its own size is enough
+  return [
+    ...(film.cuts ? [{ name: 'original', width: film.width, height: film.height, bitrate: film.sent, codec: film.codec }] : []),
+    ...converted.map(({ name, width, height }) => ({ name, width, height, bitrate: limitFor({ width, height }) * 0.75, codec: { 1440: 'avc1.640032', 1080: 'avc1.640028', 720: 'avc1.64001f' }[name] }))
+  ];
+}
+
+/** One version of the film as HLS. The player picks it beforehand, so it never changes while playing. */
+export function masterPlaylist(film, quality, query = '') {
+  const v = versions(film).find((v) => v.name === quality), sound = film.sound === null ? '' : ',mp4a.40.2';
+  return v && ['#EXTM3U', '#EXT-X-VERSION:7',
+    `#EXT-X-STREAM-INF:BANDWIDTH=${Math.round(v.bitrate * 1.3)},RESOLUTION=${v.width}x${v.height},CODECS="${v.codec}${sound}",VIDEO-RANGE=${(quality === 'original' && film.hdr) || 'SDR'}`,
+    `${quality}.m3u8${query}`].join('\n') + '\n';
 }
 
 export function playlist(film, quality, query = '') {
@@ -186,7 +212,7 @@ function remember(film, way) {
 
 export function ffmpegArgs(film, quality, start, way) {
   const copy = quality === 'original';
-  const size = `w=-2:h='min(${quality},ih)'`;
+  const { width, height } = copy ? film : fitted(film, quality), size = `w=${width}:h=${height}`;
   const input = [], picture = [];
   if (copy) {
     // With reordered frames, ffmpeg looks for the keyframe 0.13 s before the time it is given.
@@ -212,7 +238,7 @@ export function ffmpegArgs(film, quality, start, way) {
       'chip-encode': `${resized},${sdr}format=nv12,hwupload`,
       processor: `${resized},${sdr}format=yuv420p`
     }[way];
-    const most = limitFor(Math.min(quality, film.height));
+    const most = limitFor({ width, height });
     picture.push('-vf', steady + filter, ...(way === 'processor' ? ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21'] : ['-c:v', 'h264_vaapi', '-b:v', String(most * 0.7)]),
       '-maxrate', String(most), '-bufsize', String(most * 2),
       ...(film.hdr || film.dolbyOnly ? ['-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709'] : []),
@@ -223,6 +249,17 @@ export function ffmpegArgs(film, quality, start, way) {
     ...picture, ...(film.copyAudio && copy ? ['-c:a', 'copy'] : [...(film.keepBass ? ['-af', 'aresample=lfe_mix_level=0.5'] : []), '-c:a', 'aac', '-ac', '2', '-b:a', '192k']),
     '-output_ts_offset', String(SHIFT), '-avoid_negative_ts', 'disabled', '-use_editlist', '0', '-max_muxing_queue_size', '4096',
     '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof+frag_discont', 'pipe:1'];
+}
+
+const _behind = new Set();                                // sessions converting something a viewer is waiting for
+let _onConverting = () => {};
+/** Be told (true or false) when viewers start or stop waiting for the server to convert something, so
+ *  that other heavy work can make way. Not while a film plays on with plenty ready. */
+export function onConverting(listener) { _onConverting = listener; if (_behind.size) listener(true); }
+function behind(session, is) {
+  const before = _behind.size > 0;
+  if (is) _behind.add(session); else _behind.delete(session);
+  if (before !== _behind.size > 0) _onConverting(!before);
 }
 
 const _headers = new Map();                               // film, quality and way -> the MP4 header, the same for every segment
@@ -236,10 +273,10 @@ class Session {
     this.#first = this.#making = this.#wanted = first;
     this.#known = _way.get(film.path)?.way;
     this.#ways = this.#known ? [this.#known] : waysFor(film);
+    this.#hurry();
     this.#start();
   }
   get failed() { return !!this.#ended?.error; }
-  get position() { return this.#cuts[this.#wanted]; }
   /** Is this segment here already, or about to be? Otherwise it's quicker to start again from it. */
   covers(n) { return this.#ready.has(n) || (n >= this.#making && n <= Math.max(this.#making, this.#wanted) + AHEAD); }
 
@@ -300,7 +337,8 @@ class Session {
     for (const [n, segment] of this.#ready) if (n > this.#wanted) { ahead++; bytes += segment.length; }
     if (ahead >= AHEAD || (ahead && bytes >= AHEAD_BYTES)) this.#proc.stdout.pause(); else this.#proc.stdout.resume();
   }
-  #tell() { for (const look of [...this.#waiting]) look(); }
+  #hurry() { behind(this, this.quality !== 'original' && !this.#ended && !this.#ready.has(this.#wanted)); }
+  #tell() { this.#hurry(); for (const look of [...this.#waiting]) look(); }
   #until(have) {
     return new Promise((resolve, reject) => {
       const look = () => {
@@ -321,6 +359,7 @@ class Session {
     this.used = Date.now();
     this.#wanted = n;
     for (const old of this.#ready.keys()) if (old < n - 1) this.#ready.delete(old);
+    this.#hurry();
     this.#pace();
     return this.#until(() => this.#ready.get(n)).finally(() => { this.used = Date.now(); });
   }
@@ -340,8 +379,8 @@ function close(session) {
   if (!_sessions.size) { clearInterval(_tidy); _tidy = null; }
 }
 function open(player, film, quality, first) {
-  for (const s of _sessions) if (s.player === player && s.quality === quality) {
-    if (s.film === film && !s.failed && s.covers(first)) return s;
+  for (const s of _sessions) if (s.player === player) {
+    if (s.film === film && s.quality === quality && !s.failed && s.covers(first)) return s;
     close(s);
   }
   const session = new Session(player, film, quality, first);
@@ -358,34 +397,22 @@ export function stopPlaying(player) {
 }
 
 /** The start of every segment's MP4. The same ffmpeg then goes on to make the segments,
- *  so it begins where the player is, or for a new player where it will be (`at`). */
+ *  so it begins where the player will be (`at`). */
 export async function headerFor(player, film, quality, at = 0) {
   const known = _way.get(film.path);
   if (known && known.way !== waysFor(film)[0] && Date.now() - known.since > WAY_MS) _way.delete(film.path);
   const key = () => `${film.path}:${film.bitrate}:${quality}:${quality === 'original' ? '' : _way.get(film.path)?.way}`;
   if (_headers.has(key())) return _headers.get(key());
-  // Players ask for this and a segment at the same moment, and the segment knows best where to start.
-  const mine = () => [..._sessions].filter((s) => s.player === player && s.film === film).sort((a, b) => b.used - a.used);
-  const making = () => mine().find((s) => s.quality === quality && !s.failed);
-  let session = making();
-  if (!session) {
-    const from = mine()[0]?.position ?? at;
-    session = open(player, film, quality, Math.max(0, cutsFor(film, quality).findLastIndex((t) => t <= from)));
-  }
-  let header;
+  // Some players ask for this and a segment at the same moment, and the segment knows best where to start.
+  const making = () => [..._sessions].find((s) => s.player === player && s.film === film && s.quality === quality && !s.failed);
+  let session = making() ?? open(player, film, quality, Math.max(0, cutsFor(film, quality).findLastIndex((t) => t <= at))), header;
   for (;;) {
     try { header = await session.waitForHeader(); break; }
-    catch (e) { const next = making(); if (!next || next === session) throw e; session = next; }      // a segment has started it elsewhere
+    catch (e) { const next = making(); if (!next || next === session) throw e; session = next; }
   }
   if (header) { _headers.set(key(), header); if (_headers.size > 100) _headers.delete(_headers.keys().next().value); }
   return header;
 }
 export async function segmentFor(player, film, quality, n) {
-  if (n >= cutsFor(film, quality).length) return null;
-  const session = open(player, film, quality, n), segment = await session.segment(n);
-  for (const s of _sessions) {                             // it has moved on from any older quality
-    if (s === session) break;
-    if (s.player === player) close(s);
-  }
-  return segment;
+  return n < cutsFor(film, quality).length ? open(player, film, quality, n).segment(n) : null;
 }

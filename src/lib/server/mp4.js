@@ -28,7 +28,7 @@ function rows(buf, box, width) {
   return { count, get: (row, column = 0) => buf.readUInt32BE(at + (row * width + column) * 4) };
 }
 
-/** The video's keyframe times in seconds, or null if the file has no usable index. */
+/** The video's keyframe `times` in seconds, or null if the file has no usable index. */
 export async function mp4Keyframes(path) {
   const file = await open(path);
   let buf;
@@ -68,7 +68,7 @@ export async function mp4Keyframes(path) {
       }
       times.push((decoded + (sample - runStart) * durations.get(run, 1) + delay - skipped) / scale);
     }
-    return times.length ? times.sort((a, b) => a - b) : null;
+    return times.length ? { times: times.sort((a, b) => a - b) } : null;
   }
   return null;
 }

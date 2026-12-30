@@ -1,27 +1,21 @@
-//! "Save to PC": resumable downloads, one per film at a time.
+//! "Save to PC": the commands, one save per film at a time. film.rs does the fetching.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use reqwest::header::{HeaderMap, HeaderValue, CONTENT_RANGE, CONTENT_TYPE, COOKIE, RANGE};
-use reqwest::{Client, StatusCode};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, WebviewWindow};
+use tauri::{AppHandle, Emitter, State, WebviewWindow};
 use tokio::sync::watch;
 
-use crate::saves::{file_size, file_stem, free_path, reserve_part, same_dir, Store};
-use crate::{lock, player};
+use crate::film::{Saving, Wanted, MAX_FAILURES};
+use crate::films::Films;
+use crate::lock;
+use crate::saves::{file_size, file_stem, same_dir, Store};
+use crate::source::{auth_headers, Source, Stop};
 
 const CANCELLED: &str = "cancelled";
-const LOGIN_NEEDED: &str =
-    "Cloudflare Access blocked the app — no login session. Set up a CF Access service token.";
-
-/// Give up after this many failures in a row without getting any further.
-const MAX_FAILURES: u32 = 6;
 
 type Outcome = Result<String, String>;
 
@@ -94,12 +88,14 @@ struct DownloadProgress {
 
 /// Save a film to this PC and return its path. Continues an interrupted save
 /// where it left off: in the folder it was in, or with `move_part` in `dest`, taking
-/// what was already downloaded along. Emits `films-download-progress`, always ending with `done: true` (and `error` if it failed).
+/// what was already downloaded along. What a player has of the film already is kept too.
+/// Emits `films-download-progress`, always ending with `done: true` (and `error` if it failed).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // the names are the site's API
 pub async fn download_to_pc(
     app: AppHandle,
     window: WebviewWindow,
+    films: State<'_, Arc<Films>>,
     url: String,
     id: i64,
     ext: Option<String>,
@@ -137,12 +133,11 @@ pub async fn download_to_pc(
             .map_or_else(|| store.cache.clone(), PathBuf::from);
         let source = Source::new(url, auth_headers(&window, cf_id, cf_secret)?)?;
         let wanted = Wanted {
-            dir,
+            path: dir.join(file_name(id, title.as_deref(), ext.as_deref())),
             title,
-            ext,
             move_part: move_part.unwrap_or(false),
         };
-        save(&store, id, wanted, source, cancel, &mut report).await
+        save(&films, &store, id, wanted, source, cancel, &mut report).await
     }
     .await;
     emit(received, total, true, outcome.as_ref().err().cloned());
@@ -151,9 +146,14 @@ pub async fn download_to_pc(
 }
 
 /// Stop saving a film and delete what was downloaded so far. Also clears away an
-/// interrupted save. The save itself ends with the error "cancelled".
+/// interrupted save. The save itself ends with the error "cancelled". Returns whether the
+/// film is being watched, which goes on.
 #[tauri::command]
-pub async fn cancel_download(app: AppHandle, id: i64) -> Result<(), String> {
+pub async fn cancel_download(
+    app: AppHandle,
+    films: State<'_, Arc<Films>>,
+    id: i64,
+) -> Result<bool, String> {
     let running = lock(&RUNNING).get(&id).map(|save| {
         save.cancel.send_replace(true);
         save.outcome.clone()
@@ -161,98 +161,26 @@ pub async fn cancel_download(app: AppHandle, id: i64) -> Result<(), String> {
     if let Some(outcome) = running {
         let _ = wait_for(outcome).await;
     }
-    discard_part(&Store::open(&app)?, id)
+    films.discard(&Store::open(&app)?, id)?;
+    Ok(films.is_playing(Some(id)))
 }
 
-fn discard_part(store: &Store, id: i64) -> Result<(), String> {
-    while let Some(part) = store.find_part(id) {
-        fs::remove_file(&part).map_err(|e| format!("Couldn't delete {}: {e}", part.display()))?;
-    }
-    store.update(id, |save| (save.part, save.total) = (None, None))
-}
-
-fn auth_headers(
-    window: &WebviewWindow,
-    id: Option<String>,
-    secret: Option<String>,
-) -> Result<HeaderMap, String> {
-    let value = |v: &str| {
-        let mut value = HeaderValue::from_str(v)
-            .map_err(|_| "The Cloudflare login isn't valid.".to_string())?;
-        value.set_sensitive(true);
-        Ok::<_, String>(value)
-    };
-    let mut headers = HeaderMap::new();
-    if let (Some(id), Some(secret)) = (id, secret) {
-        headers.insert("CF-Access-Client-Id", value(&id)?);
-        headers.insert("CF-Access-Client-Secret", value(&secret)?);
-    } else if let Some(cookie) = player::cf_cookie_header(window) {
-        headers.insert(COOKIE, value(&cookie)?);
-    }
-    Ok(headers)
-}
-
-struct Source {
-    client: Client,
-    url: String,
-    /// Pause after the first failure; doubles each time.
-    backoff: Duration,
-}
-
-impl Source {
-    fn new(url: String, headers: HeaderMap) -> Result<Source, String> {
-        let client = Client::builder()
-            .user_agent("films-desktop")
-            .default_headers(headers)
-            .connect_timeout(Duration::from_secs(20))
-            .read_timeout(Duration::from_secs(60))
-            .build()
-            .map_err(|e| e.to_string())?;
-        Ok(Source {
-            client,
-            url,
-            backoff: Duration::from_secs(1),
-        })
-    }
-}
-
-struct Wanted {
-    dir: PathBuf,
-    title: Option<String>,
-    ext: Option<String>,
-    /// Bring an unfinished save to `dir` instead of finishing it where it is.
-    move_part: bool,
-}
-
-impl Wanted {
-    fn path(&self, id: i64) -> PathBuf {
-        let stem = self
-            .title
-            .as_deref()
-            .and_then(file_stem)
-            .unwrap_or_else(|| id.to_string());
-        let ext: String = self
-            .ext
-            .iter()
-            .flat_map(|e| e.chars())
-            .filter(char::is_ascii_alphanumeric)
-            .take(5)
-            .collect();
-        let ext = if ext.is_empty() { "mp4" } else { &ext };
-        self.dir.join(format!("{stem}.{ext}"))
-    }
+fn file_name(id: i64, title: Option<&str>, ext: Option<&str>) -> String {
+    let stem = title.and_then(file_stem).unwrap_or_else(|| id.to_string());
+    let ext: String = ext
+        .unwrap_or_default()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(5)
+        .collect();
+    let ext = if ext.is_empty() { "mp4" } else { &ext };
+    format!("{stem}.{ext}")
 }
 
 type Report<'a> = &'a mut (dyn FnMut(u64, u64) + Send);
 
-/// Why an attempt ended early.
-enum Stop {
-    Cancelled,
-    Retry(String),
-    Fail(String),
-}
-
 async fn save(
+    films: &Films,
     store: &Store,
     id: i64,
     wanted: Wanted,
@@ -262,155 +190,93 @@ async fn save(
 ) -> Outcome {
     let text = |path: &Path| path.to_string_lossy().into_owned();
     if let Some(saved) = store.find_saved(id) {
-        if saved.parent().is_some_and(|dir| same_dir(dir, &wanted.dir)) {
-            let size = file_size(&saved);
-            report(size, size);
-            return Ok(text(&saved));
+        let dir = |path: &Path| path.parent().map(Path::to_path_buf);
+        if let (Some(a), Some(b)) = (dir(&saved), dir(&wanted.path)) {
+            if same_dir(&a, &b) {
+                let size = file_size(&saved);
+                report(size, size);
+                return Ok(text(&saved));
+            }
         }
     }
 
-    let reserve = || {
-        fs::create_dir_all(&wanted.dir)
-            .and_then(|()| reserve_part(&wanted.path(id)))
-            .map_err(|e| format!("Couldn't save to {}: {e}", wanted.dir.display()))
-    };
-    let part = match store.find_part(id) {
-        Some(part)
-            if wanted.move_part && !part.parent().is_some_and(|d| same_dir(d, &wanted.dir)) =>
-        {
-            let target = reserve()?;
-            match move_part(store, id, &part, &target, &mut cancel, report).await {
-                Ok(()) => target,
-                Err(stop) => {
-                    let _ = fs::remove_file(&target);
-                    return match stop {
-                        Stop::Cancelled => cancelled(store, id),
-                        Stop::Retry(error) | Stop::Fail(error) => Err(error),
-                    };
-                }
-            }
-        }
-        Some(part) => part,
-        None => reserve()?,
-    };
-    store.update(id, |save| {
-        let part = Some(text(&part));
-        if save.part != part {
-            (save.part, save.total) = (part, None);
-        }
-        save.title = wanted.title.or(save.title.take());
-    })?;
-
-    let mut download = Download {
-        store,
-        id,
-        part: &part,
-        total: store.entry(id).total,
-    };
-    let mut furthest = file_size(&part);
+    let source = Arc::new(source);
     let mut failures = 0;
     loop {
-        let error = match download.attempt(&source, &mut cancel, report).await {
-            Ok(()) => break,
-            Err(Stop::Cancelled) => return cancelled(store, id),
-            Err(Stop::Fail(error)) => return failed(store, id, &part, error),
-            Err(Stop::Retry(error)) => error,
+        let stop = tokio::select! {
+            result = attempt(films, store, id, &wanted, &source, report) => match result {
+                Ok(path) => return Ok(text(&path)),
+                Err(stop) => stop,
+            },
+            () = wait_until_cancelled(&mut cancel) => return cancelled(films, store, id),
         };
-        let size = file_size(&part);
-        failures = if size > furthest { 1 } else { failures + 1 };
-        furthest = furthest.max(size);
+        let error = match stop {
+            Stop::Retry(error) => error,
+            Stop::Changed => {
+                films.discard(store, id)?;
+                "the film changed on the server".to_string()
+            }
+            Stop::Fail(error) | Stop::Disk(error) => {
+                // Keep what there is to carry on from, unless it is nothing.
+                if store
+                    .find_unfinished(id)
+                    .is_some_and(|film| film.have().is_empty())
+                {
+                    let _ = films.discard(store, id);
+                }
+                return Err(error);
+            }
+        };
+        failures += 1;
         if failures >= MAX_FAILURES {
-            let error =
-                format!("Download kept failing — gave up after {failures} tries ({error}).");
-            return failed(store, id, &part, error);
+            return Err(format!(
+                "Download kept failing — gave up after {failures} tries ({error})."
+            ));
         }
         let pause = source.backoff * 2u32.pow(failures - 1);
         if tokio::time::timeout(pause, wait_until_cancelled(&mut cancel))
             .await
             .is_ok()
         {
-            return cancelled(store, id);
+            return cancelled(films, store, id);
         }
     }
-
-    let path = free_path(&part.with_extension(""));
-    fs::rename(&part, &path)
-        .map_err(|e| format!("Couldn't finish saving {}: {e}", path.display()))?;
-    store.update(id, |save| {
-        save.path = Some(text(&path));
-        (save.part, save.total) = (None, None);
-    })?;
-    Ok(text(&path))
 }
 
-/// Move an unfinished save over the empty file `target`. If that fails, the old part
-/// is still there and still the registered one.
-async fn move_part(
+/// Start, or carry on with, the save, and follow it until it ends.
+async fn attempt(
+    films: &Films,
     store: &Store,
     id: i64,
-    part: &Path,
-    target: &Path,
-    cancel: &mut watch::Receiver<bool>,
-    report: Report<'_>,
-) -> Result<(), Stop> {
-    let register = || {
-        store
-            .update(id, |save| {
-                save.part = Some(target.to_string_lossy().into_owned())
-            })
-            .map_err(Stop::Fail)
-    };
-    // Within one drive a rename is instant; otherwise copy, then remove the old part.
-    if fs::rename(part, target).is_ok() {
-        return register().inspect_err(|_| {
-            let _ = fs::rename(target, part);
-        });
-    }
-    let move_error =
-        |e: std::io::Error| Stop::Fail(format!("Couldn't move what's already saved: {e}"));
-    let total = store.entry(id).total.unwrap_or(0);
-    let mut reader = File::open(part).map_err(move_error)?;
-    let mut writer = open_part(target, 0).map_err(move_error)?;
-    let mut buffer = vec![0; 4 * 1024 * 1024];
-    let (mut copied, mut reported) = (0, 0);
+    wanted: &Wanted,
+    source: &Arc<Source>,
+    report: &mut (dyn FnMut(u64, u64) + Send),
+) -> Result<PathBuf, Stop> {
+    let film = films.save(store, id, wanted, source).await?;
+    let mut changes = film.changes();
     loop {
-        let n = reader.read(&mut buffer).map_err(move_error)?;
-        if n == 0 {
-            break;
+        changes.borrow_and_update();
+        let saving = film.saving();
+        report(film.received(), film.total);
+        match saving {
+            Saving::Yes => {}
+            Saving::Done(path) => {
+                films.saved(&film);
+                return Ok(path);
+            }
+            Saving::Stopped(stop) => {
+                films.saved(&film);
+                return Err(stop);
+            }
+            Saving::No => return Err(Stop::Fail(CANCELLED.to_string())),
         }
-        writer.write_all(&buffer[..n]).map_err(move_error)?;
-        copied += n as u64;
-        if copied - reported > 8_000_000 {
-            reported = copied;
-            report(copied, total);
-        }
-        tokio::task::yield_now().await; // let other saves, and cancelling, have a turn
-        if *cancel.borrow() {
-            return Err(Stop::Cancelled);
-        }
+        let _ = changes.changed().await;
+        tokio::time::sleep(Duration::from_millis(100)).await; // a few reports a second will do
     }
-    writer.sync_all().map_err(move_error)?;
-    drop((reader, writer));
-    if file_size(target) != file_size(part) {
-        return Err(Stop::Fail(
-            "Couldn't move what's already saved: the copy came out a different size".to_string(),
-        ));
-    }
-    register()?;
-    let _ = fs::remove_file(part);
-    Ok(())
 }
 
-/// Keep the part to resume from, unless nothing was downloaded.
-fn failed(store: &Store, id: i64, part: &Path, error: String) -> Outcome {
-    if file_size(part) == 0 {
-        let _ = discard_part(store, id);
-    }
-    Err(error)
-}
-
-fn cancelled(store: &Store, id: i64) -> Outcome {
-    let _ = discard_part(store, id); // cancel_download tries again and reports failure
+fn cancelled(films: &Films, store: &Store, id: i64) -> Outcome {
+    let _ = films.discard(store, id); // cancel_download tries again and reports failure
     Err(CANCELLED.to_string())
 }
 
@@ -420,195 +286,17 @@ async fn wait_until_cancelled(cancel: &mut watch::Receiver<bool>) {
     }
 }
 
-struct Download<'a> {
-    store: &'a Store,
-    id: i64,
-    part: &'a Path,
-    /// Full size of the film, once the server has told us.
-    total: Option<u64>,
-}
-
-impl Download<'_> {
-    /// One request, appending to the part file. Ok once the file is complete.
-    async fn attempt(
-        &mut self,
-        source: &Source,
-        cancel: &mut watch::Receiver<bool>,
-        report: Report<'_>,
-    ) -> Result<(), Stop> {
-        let have = file_size(self.part);
-        let mut request = source.client.get(&source.url);
-        if have > 0 {
-            request = request.header(RANGE, format!("bytes={have}-"));
-        }
-        let mut response = tokio::select! {
-            response = request.send() => response.map_err(|e| Stop::Retry(e.without_url().to_string()))?,
-            () = wait_until_cancelled(cancel) => return Err(Stop::Cancelled),
-        };
-
-        let status = response.status();
-        let header = |name| {
-            response
-                .headers()
-                .get(name)
-                .and_then(|v: &HeaderValue| v.to_str().ok())
-        };
-        let range = header(CONTENT_RANGE).and_then(parse_content_range);
-        if status == StatusCode::RANGE_NOT_SATISFIABLE {
-            if have > 0 && range.is_some_and(|r| r.total == Some(have)) {
-                return Ok(());
-            }
-            return Err(self.start_over("the server couldn't resume the file"));
-        }
-        if status.is_server_error() || matches!(status.as_u16(), 408 | 429) {
-            return Err(Stop::Retry(format!("HTTP {status}")));
-        }
-        if !status.is_success() {
-            return Err(Stop::Fail(format!("Download failed (HTTP {status})")));
-        }
-        // Not signed in: Cloudflare sends its login page instead of the film.
-        let at_login = response
-            .url()
-            .host_str()
-            .is_some_and(|h| h.ends_with("cloudflareaccess.com"));
-        if at_login || header(CONTENT_TYPE).is_some_and(|t| t.starts_with("text/html")) {
-            return Err(Stop::Fail(LOGIN_NEEDED.to_string()));
-        }
-
-        let (mut received, total) = if status == StatusCode::PARTIAL_CONTENT {
-            let Some(range) = range.filter(|r| r.start == Some(have)) else {
-                return Err(self.start_over("the server resumed in the wrong place"));
-            };
-            let total = range
-                .total
-                .or(response.content_length().map(|rest| have + rest));
-            if self.total.is_some() && total.is_some() && total != self.total {
-                return Err(self.start_over("the film changed on the server"));
-            }
-            (have, total)
-        } else {
-            (0, response.content_length()) // the whole file, from the start
-        };
-        if total != self.total {
-            self.total = total;
-            self.store
-                .update(self.id, |save| save.total = total)
-                .map_err(Stop::Fail)?;
-        }
-
-        let disk_error = |e: std::io::Error| Stop::Fail(format!("Couldn't write to disk: {e}"));
-        let mut file = open_part(self.part, received).map_err(disk_error)?;
-        report(received, total.unwrap_or(0));
-        let mut reported = received;
-        loop {
-            let chunk = tokio::select! {
-                chunk = response.chunk() => chunk.map_err(|e| Stop::Retry(e.without_url().to_string()))?,
-                () = wait_until_cancelled(cancel) => return Err(Stop::Cancelled),
-            };
-            let Some(chunk) = chunk else { break };
-            file.write_all(&chunk).map_err(disk_error)?;
-            received += chunk.len() as u64;
-            if received - reported > 2_000_000 {
-                reported = received;
-                report(received, total.unwrap_or(0));
-            }
-        }
-        file.sync_all().map_err(disk_error)?;
-        drop(file);
-
-        let size = file_size(self.part);
-        match total {
-            Some(total) if size < total => Err(Stop::Retry("the connection dropped".to_string())),
-            Some(total) if size > total => Err(self.start_over("the file came out the wrong size")),
-            _ => {
-                report(size, size);
-                Ok(())
-            }
-        }
-    }
-
-    fn start_over(&mut self, why: &str) -> Stop {
-        self.total = None;
-        match File::create(self.part) {
-            Ok(_) => Stop::Retry(why.to_string()),
-            Err(e) => Stop::Fail(format!("Couldn't write to disk: {e}")),
-        }
-    }
-}
-
-/// Open the part file for writing after its first `keep` bytes (all of it, or none).
-fn open_part(part: &Path, keep: u64) -> std::io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.create(true).write(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.share_mode(1); // read only: a second copy of the app can't write here too
-    }
-    if keep > 0 {
-        options.append(true).open(part)
-    } else {
-        options.truncate(true).open(part)
-    }
-}
-
-#[derive(Debug, PartialEq)]
-struct ContentRange {
-    start: Option<u64>,
-    total: Option<u64>,
-}
-
-/// `bytes 5-9/10`, `bytes 5-9/*` or `bytes */10`.
-fn parse_content_range(value: &str) -> Option<ContentRange> {
-    let (range, total) = value.trim().strip_prefix("bytes ")?.split_once('/')?;
-    let start = match range.trim() {
-        "*" => None,
-        range => Some(range.split_once('-')?.0.trim().parse().ok()?),
-    };
-    let total = match total.trim() {
-        "*" => None,
-        total => Some(total.parse().ok()?),
-    };
-    Some(ContentRange { start, total })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::source::LOGIN_NEEDED;
     use crate::tests::{serve, TempDir};
-
-    #[test]
-    fn content_range() {
-        let range = |start, total| Some(ContentRange { start, total });
-        assert_eq!(
-            parse_content_range("bytes 5-9/10"),
-            range(Some(5), Some(10))
-        );
-        assert_eq!(parse_content_range("bytes 5-9/*"), range(Some(5), None));
-        assert_eq!(parse_content_range("bytes */10"), range(None, Some(10)));
-        for bad in [
-            "",
-            "bytes",
-            "bytes 5/10",
-            "bytes x-9/10",
-            "bytes 5-9/x",
-            "items 0-1/2",
-        ] {
-            assert_eq!(parse_content_range(bad), None, "{bad}");
-        }
-    }
+    use reqwest::header::HeaderMap;
+    use std::fs;
 
     #[test]
     fn wanted_names() {
-        let name = |title: Option<&str>, ext: Option<&str>| {
-            let wanted = Wanted {
-                dir: PathBuf::new(),
-                title: title.map(Into::into),
-                ext: ext.map(Into::into),
-                move_part: false,
-            };
-            wanted.path(-3).to_string_lossy().into_owned()
-        };
+        let name = |title: Option<&str>, ext: Option<&str>| file_name(-3, title, ext);
         assert_eq!(name(Some("Ran (1985)"), Some("mkv")), "Ran (1985).mkv");
         assert_eq!(name(None, Some("mkv")), "-3.mkv");
         assert_eq!(name(Some("???"), None), "-3.mp4");
@@ -630,13 +318,15 @@ mod tests {
     struct Setup {
         dir: TempDir,
         store: Store,
+        films: Films,
     }
 
     impl Setup {
         fn new() -> Setup {
             let dir = TempDir::new();
             let store = Store::at(&dir.path("config"), &dir.path("cache")).unwrap();
-            Setup { dir, store }
+            let films = Films::default();
+            Setup { dir, store, films }
         }
 
         /// Save film 1 from a server that gives these responses, one per request.
@@ -654,14 +344,15 @@ mod tests {
             let (url, requests) = serve(responses);
             let mut source = Source::new(url, HeaderMap::new()).unwrap();
             source.backoff = Duration::from_millis(1);
+            let title = "Ran: 1985";
             let wanted = Wanted {
-                dir,
-                title: Some("Ran: 1985".into()),
-                ext: Some("mkv".into()),
+                path: dir.join(file_name(1, Some(title), Some("mkv"))),
+                title: Some(title.into()),
                 move_part,
             };
+            let (films, store) = (&self.films, &self.store);
             let (_cancel, cancelled) = watch::channel(false);
-            let outcome = save(&self.store, 1, wanted, source, cancelled, &mut |_, _| {}).await;
+            let outcome = save(films, store, 1, wanted, source, cancelled, &mut |_, _| {}).await;
             let range = |r: String| {
                 let line = r
                     .lines()
@@ -671,7 +362,7 @@ mod tests {
             (outcome, requests.try_iter().map(range).collect())
         }
 
-        /// An interrupted save of film 1 in another folder.
+        /// An interrupted save of film 1 in another folder, by app 0.3.3.
         fn interrupted(&self, content: &str, total: Option<u64>) -> PathBuf {
             let part = self.dir.path("Old name.mkv.part");
             fs::write(&part, content).unwrap();
@@ -693,9 +384,10 @@ mod tests {
         let path = t.dir.path("films").join("Ran - 1985.mkv");
         assert_eq!(outcome.unwrap(), path.to_string_lossy());
         assert_eq!(fs::read_to_string(&path).unwrap(), "abcdefghij");
-        assert_eq!(ranges, [None, Some("bytes=4-".to_string())]);
+        let first = format!("bytes=0-{}", (2 << 20) - 1);
+        assert_eq!(ranges, [Some(first), Some("bytes=4-9".to_string())]);
         assert_eq!(t.store.entry(1).title.as_deref(), Some("Ran: 1985"));
-        assert_eq!(t.store.find_part(1), None);
+        assert_eq!(t.store.find_unfinished(1), None);
         assert_eq!(t.store.find_saved(1), Some(path.clone()));
 
         // Saved already: no request at all.
@@ -740,7 +432,7 @@ mod tests {
         let path = dir.join("Ran - 1985.mkv");
         assert_eq!(outcome.unwrap(), path.to_string_lossy());
         assert_eq!(fs::read_to_string(&path).unwrap(), "abcdefghij");
-        assert_eq!(ranges, [Some("bytes=4-".to_string())]);
+        assert_eq!(ranges, [Some("bytes=4-9".to_string())]);
         assert!(!part.exists());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no part left");
     }
@@ -752,10 +444,16 @@ mod tests {
         let part = t.interrupted("abcd", Some(10));
         let gone = "HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n".to_string();
         assert!(t.save_to(dir.clone(), true, vec![gone]).await.0.is_err());
-        let moved = t.store.find_part(1).unwrap();
-        assert_eq!(moved, dir.join("Ran - 1985.mkv.part"));
-        assert_eq!(fs::read_to_string(&moved).unwrap(), "abcd");
-        assert_eq!(t.store.entry(1).total, Some(10));
+        // Nothing is known about the film yet, so it is still where it was.
+        assert_eq!(t.store.find_unfinished(1).unwrap().parts[0].path, part);
+        // Now the server answers, but only that once.
+        let answer = vec![partial("ef", "4-9/10")];
+        assert!(t.save_to(dir.clone(), true, answer).await.0.is_err());
+        let moved = t.store.find_unfinished(1).unwrap();
+        assert_eq!(moved.parts[0].path, dir.join("Ran - 1985.mkv.saving"));
+        let content = fs::read_to_string(&moved.parts[0].path).unwrap();
+        assert_eq!(content, "abcdef");
+        assert_eq!((moved.total, moved.have()), (Some(10), vec![(0, 6)].into()));
         assert!(!part.exists());
     }
 
@@ -764,18 +462,28 @@ mod tests {
         let t = Setup::new();
         let part = t.interrupted("abcd", Some(10));
         fs::write(t.dir.path("a file"), "").unwrap();
-        let (outcome, ranges) = t.save_to(t.dir.path("a file"), true, vec![]).await;
-        assert!(outcome.is_err() && ranges.is_empty());
-        assert_eq!(t.store.find_part(1), Some(part.clone()));
-        assert_eq!(fs::read_to_string(&part).unwrap(), "abcd");
+        let answer = vec![partial("efghij", "4-9/10")];
+        assert!(t
+            .save_to(t.dir.path("a file"), true, answer)
+            .await
+            .0
+            .is_err());
+        let unfinished = t.store.find_unfinished(1).unwrap();
+        assert_eq!(unfinished.parts[0].path, part.with_extension("saving"));
+        let content = fs::read_to_string(&unfinished.parts[0].path).unwrap();
+        assert_eq!(content, "abcd");
     }
 
     #[tokio::test]
     async fn starts_over_when_it_cannot_resume() {
         for responses in [
-            vec![ok("0123456789", 10)],                         // range ignored
-            vec![not_satisfiable(3), ok("0123456789", 10)],     // part longer than the film
-            vec![partial("x", "0-0/10"), ok("0123456789", 10)], // wrong offset
+            vec![ok("0123456789", 10)],                     // range ignored
+            vec![not_satisfiable(3), ok("0123456789", 10)], // part longer than the film
+            vec![
+                partial("x", "0-0/10"), // wrong offset
+                ok("0123456789", 10),
+                ok("0123456789", 10),
+            ],
             vec![partial("efghijkl", "4-11/12"), ok("0123456789", 10)], // film replaced
         ] {
             let t = Setup::new();
@@ -802,13 +510,15 @@ mod tests {
         let (outcome, ranges) = t.save(vec![busy; 10]).await;
         assert!(outcome.unwrap_err().contains("503"));
         assert_eq!(ranges.len(), MAX_FAILURES as usize);
-        assert_eq!(fs::read_to_string(&part).unwrap(), "abcd");
+        let unfinished = || t.store.find_unfinished(1).unwrap().have();
+        assert_eq!(unfinished(), vec![(0, 4)].into());
 
         let login = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 5\r\n\r\nlogin"
             .to_string();
         assert_eq!(t.save(vec![login]).await.0.unwrap_err(), LOGIN_NEEDED);
         let gone = "HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n".to_string();
         assert!(t.save(vec![gone]).await.0.unwrap_err().contains("409"));
+        assert_eq!(unfinished(), vec![(0, 4)].into());
         assert_eq!(fs::read_to_string(&part).unwrap(), "abcd");
     }
 
@@ -819,9 +529,9 @@ mod tests {
         assert!(t.save(vec![gone]).await.0.is_err());
         assert!(t.store.list().is_empty());
         assert_eq!(
-            fs::read_dir(t.dir.path("films")).unwrap().count(),
+            fs::read_dir(t.dir.path("films")).map_or(0, Iterator::count),
             0,
-            "no empty part left"
+            "no empty file left"
         );
     }
 
@@ -833,19 +543,20 @@ mod tests {
         let (url, _requests) = serve(vec![format!("STALL{}", partial("ef", "4-999/1000"))]);
         let source = Source::new(url, HeaderMap::new()).unwrap();
         let wanted = Wanted {
-            dir: t.dir.path("films"),
+            path: t.dir.path("films").join("1.mkv"),
             title: None,
-            ext: None,
             move_part: false,
         };
         let (cancel, cancelled) = watch::channel(false);
         let mut report = |_, _| {
             cancel.send_replace(true);
         };
-        let outcome = save(&t.store, 1, wanted, source, cancelled, &mut report).await;
+        let (films, store) = (&t.films, &t.store);
+        let outcome = save(films, store, 1, wanted, source, cancelled, &mut report).await;
         assert_eq!(outcome.unwrap_err(), "cancelled");
-        assert!(!part.exists());
+        assert!(!part.exists() && !part.with_extension("saving").exists());
         assert_eq!(t.store.entry(1), Default::default());
+        assert_eq!(t.store.find_unfinished(1), None);
     }
 
     #[tokio::test]

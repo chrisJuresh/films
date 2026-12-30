@@ -1,11 +1,11 @@
 //! Shared test helpers, and a check that both pages may call every command.
 
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tauri::ipc::{CallbackFn, InvokeBody};
 use tauri::test::{get_ipc_response, mock_builder, INVOKE_KEY};
@@ -58,6 +58,102 @@ pub fn serve(responses: Vec<String>) -> (String, mpsc::Receiver<String>) {
         }
     });
     (url, requests)
+}
+
+/// A stand-in for the site with one film: it sends parts, isn't too fast, can drop
+/// connections, and remembers every byte it sent.
+pub struct Site {
+    pub url: String,
+    pub film: Mutex<Arc<Vec<u8>>>,
+    /// Bytes a second, all connections together.
+    pub speed: AtomicU64,
+    /// Drop each connection after this many bytes. 0 for never.
+    pub drop_after: AtomicU64,
+    /// Drop every connection at once.
+    pub down: AtomicBool,
+    /// Each piece sent: start and end.
+    pub sent: Mutex<Vec<(u64, u64)>>,
+    /// When the next piece may go out.
+    next: Mutex<Instant>,
+}
+
+impl Site {
+    pub fn start(film: Vec<u8>, speed: u64) -> Arc<Site> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let site = Arc::new(Site {
+            url: format!("http://{}/film", listener.local_addr().unwrap()),
+            film: Mutex::new(Arc::new(film)),
+            speed: speed.into(),
+            drop_after: 0.into(),
+            down: false.into(),
+            sent: Mutex::default(),
+            next: Mutex::new(Instant::now()),
+        });
+        let served = site.clone();
+        std::thread::spawn(move || {
+            for socket in listener.incoming().map_while(Result::ok) {
+                let site = served.clone();
+                std::thread::spawn(move || while site.answer(&socket).is_some() {});
+            }
+        });
+        site
+    }
+
+    fn answer(&self, mut socket: &TcpStream) -> Option<()> {
+        let lines = BufReader::new(socket).lines().map_while(Result::ok);
+        let request: Vec<String> = lines.take_while(|line| !line.is_empty()).collect();
+        let request = request.join("\n").to_ascii_lowercase();
+        let (_, range) = request.split_once("range: bytes=")?;
+        let (start, end) = range.lines().next()?.split_once('-')?;
+        if self.down.load(Ordering::Relaxed) {
+            return None;
+        }
+        let film = self.film.lock().unwrap().clone();
+        let total = film.len();
+        let start: usize = start.parse().ok()?;
+        let end = end.parse::<usize>().map_or(total, |end| total.min(end + 1));
+        let head = format!(
+            "HTTP/1.1 206 Partial Content\r\nContent-Type: video/x-matroska\r\n\
+             ETag: \"{total}-{}\"\r\nContent-Range: bytes {start}-{}/{total}\r\n\
+             Content-Length: {}\r\n\r\n",
+            film[0],
+            end - 1,
+            end - start
+        );
+        socket.write_all(head.as_bytes()).ok()?;
+        let drop_after = self.drop_after.load(Ordering::Relaxed) as usize;
+        let mut at = start;
+        while at < end {
+            let piece = (end - at).min(16 * 1024);
+            let speed = self.speed.load(Ordering::Relaxed) as f64;
+            let wait = {
+                let mut next = self.next.lock().unwrap();
+                *next = (*next).max(Instant::now()) + Duration::from_secs_f64(piece as f64 / speed);
+                next.saturating_duration_since(Instant::now())
+            };
+            std::thread::sleep(wait);
+            socket.write_all(&film[at..at + piece]).ok()?;
+            let sent = (at as u64, (at + piece) as u64);
+            self.sent.lock().unwrap().push(sent);
+            at += piece;
+            if drop_after > 0 && at - start >= drop_after {
+                let _ = socket.shutdown(std::net::Shutdown::Both);
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    /// How many bytes were sent, and how many of those for a second time.
+    pub fn count(&self) -> (u64, u64) {
+        let mut once = crate::ranges::Ranges::default();
+        let mut total = 0;
+        for &(start, end) in self.sent.lock().unwrap().iter() {
+            once.insert(start, end);
+            total += end - start;
+        }
+        (total, total - once.len())
+    }
 }
 
 #[test]
