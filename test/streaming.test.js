@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { bestLevel } from '../src/lib/quality.js';
 import { matroskaKeyframes } from '../src/lib/server/matroska.js';
 import { codecName, cutAt, directType, filmFile, headerFor, masterPlaylist, playlist, qualities, segmentFor, stopPlaying } from '../src/lib/server/streaming.js';
 
@@ -34,6 +35,16 @@ test('cut points are at least a few seconds apart, and unusable keyframes are re
   assert.equal(cutAt([0, 50], 60), null);
   assert.equal(cutAt([5, 10], 20), null);
   assert.equal(cutAt(null, 20), null);
+});
+
+test('a slow moment moves the picture down one step, and it can come back', () => {
+  const levels = [{ maxBitrate: 5e6 }, { maxBitrate: 12e6 }, { maxBitrate: 32e6 }];      // 720, 1080 and an HDR original
+  assert.equal(bestLevel(levels, 60e6, { now: 2 }), 2);
+  assert.equal(bestLevel(levels, 30e6, { now: 2 }), 1);
+  assert.equal(bestLevel(levels, 40e6, { now: 1 }), 1);                    // not much to spare
+  assert.equal(bestLevel(levels, 60e6, { now: 1 }), 2);
+  assert.equal(bestLevel(levels, 1e6, { now: 1 }), 0);
+  assert.equal(bestLevel([...levels.slice(0, 2), { maxBitrate: 32e6, fragmentError: 1 }], 60e6, { now: 1 }), 1);
 });
 
 test('formats are described the way browsers name them', () => {
@@ -109,4 +120,16 @@ test('a player can ask for another quality while the first is still coming', { s
   const { video } = times(header, await segmentFor('player-1', film, '720', 5));
   near(video[0], 10);
   stopPlaying('player-1');
+});
+
+test('a quality can be asked for its header and a segment at once, wherever the player was', { skip }, async () => {
+  const film = await filmFile(mkv);
+  await segmentFor('player-4', film, 'original', 0);
+  for (const [quality, n, first] of [['720', 20, 'segment'], ['1080', 12, 'header']]) {
+    const asks = { segment: () => segmentFor('player-4', film, quality, n), header: () => headerFor('player-4', film, quality) };
+    const order = first === 'segment' ? ['segment', 'header'] : ['header', 'segment'];
+    const [a, b] = await Promise.all(order.map((k) => asks[k]()));
+    const [header, segment] = first === 'segment' ? [b, a] : [a, b];
+    near(times(header, segment).video[0], n * 2);
+  }
 });

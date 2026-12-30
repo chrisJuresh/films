@@ -23,7 +23,7 @@ import { hdrTable } from './hdr.js';
 const SEGMENT_SECONDS = 4;                                // or a little more, for the untouched picture
 const CONVERTED_SECONDS = 2;                              // converting takes a while, so make the first piece short
 const MAX_GAP = 20;                                       // keyframes further apart than this make skipping slow
-const AHEAD_SECONDS = 12, AHEAD_BYTES = 96e6;                      // how far to work ahead of the viewer
+const AHEAD_SECONDS = 12, AHEAD_BYTES = 96e6;          // how far to work ahead of the viewer
 const MAX_SESSIONS = 6, IDLE_MS = 60_000;
 const SHIFT = 10;                                         // keeps every time positive; players only look at differences
 
@@ -366,9 +366,19 @@ export async function headerFor(player, film, quality, at = 0) {
   if (known && known.way !== waysFor(film)[0] && Date.now() - known.since > WAY_MS) _way.delete(film.path);
   const key = () => `${film.path}:${film.bitrate}:${quality}:${quality === 'original' ? '' : _way.get(film.path)?.way}`;
   if (_headers.has(key())) return _headers.get(key());
-  const cuts = cutsFor(film, quality), playing = [..._sessions].find((s) => s.player === player && s.film === film);
-  const first = Math.max(0, cuts.findLastIndex((t) => t <= (playing?.position ?? at)));
-  const header = await open(player, film, quality, first).waitForHeader();
+  // Players ask for this and a segment at the same moment, and the segment knows best where to start.
+  const mine = () => [..._sessions].filter((s) => s.player === player && s.film === film).sort((a, b) => b.used - a.used);
+  const making = () => mine().find((s) => s.quality === quality && !s.failed);
+  let session = making();
+  if (!session) {
+    const from = mine()[0]?.position ?? at;
+    session = open(player, film, quality, Math.max(0, cutsFor(film, quality).findLastIndex((t) => t <= from)));
+  }
+  let header;
+  for (;;) {
+    try { header = await session.waitForHeader(); break; }
+    catch (e) { const next = making(); if (!next || next === session) throw e; session = next; }      // a segment has started it elsewhere
+  }
   if (header) { _headers.set(key(), header); if (_headers.size > 100) _headers.delete(_headers.keys().next().value); }
   return header;
 }
