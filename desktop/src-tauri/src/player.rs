@@ -196,7 +196,7 @@ pub fn open_in_player(
         // these options, and exit at once.
         command.arg("--process-instance=multi");
     }
-    let session = film_id.and_then(|id| Session::prepare(&app, id));
+    let session = film_id.and_then(|id| Session::prepare(&app, id, &url));
     if let Some(session) = &session {
         command.args(session.mpv_args());
     }
@@ -223,42 +223,57 @@ pub fn open_in_player(
     Ok("mpv".to_string())
 }
 
+/// Options for playing `url`, as a Lua table for defaults.lua. It skips a whole
+/// group if the user's own mpv config sets any of it.
+fn mpv_defaults(url: &str) -> String {
+    let mut groups = vec![r#"{hwdec = "auto-safe"}"#];
+    if url.starts_with("http") {
+        // About a minute of a 4K remux ahead, and half that behind for seeking
+        // back; mpv's own 150 MiB is under 20 seconds. At most 768 MiB of memory.
+        groups.push(r#"{["demuxer-max-bytes"] = "512MiB", ["demuxer-max-back-bytes"] = "256MiB"}"#);
+    }
+    format!("{{{}}}", groups.join(", "))
+}
+
 /// One playing of a film: a folder where mpv leaves the position it stopped at
 /// (its "watch later" file) and our script leaves a marker if the film finished.
+/// The script also sets `mpv_defaults`.
 struct Session {
     id: i64,
     dir: PathBuf,
 }
 
 impl Session {
-    fn prepare(app: &AppHandle, id: i64) -> Option<Session> {
+    fn prepare(app: &AppHandle, id: i64, url: &str) -> Option<Session> {
         let dir = app
             .path()
             .app_cache_dir()
             .ok()?
             .join("films-wl")
             .join(id.to_string());
-        Session::create(id, dir).ok()
+        Session::create(id, dir, url).ok()
     }
 
-    fn create(id: i64, dir: PathBuf) -> std::io::Result<Session> {
+    fn create(id: i64, dir: PathBuf, url: &str) -> std::io::Result<Session> {
         fs::create_dir_all(&dir)?;
         for old in fs::read_dir(&dir)?.flatten() {
             let _ = fs::remove_file(old.path());
         }
         let session = Session { id, dir };
-        let marker = session.marker();
+        // One script, because mpv.net only loads the last --script it is given.
         let script = format!(
-            "local MARKER = [==[{}]==]\n{}",
-            marker.display(),
-            include_str!("finished.lua")
+            "local MARKER = [==[{}]==]\nlocal DEFAULTS = {}\n{}\n{}",
+            session.marker().display(),
+            mpv_defaults(url),
+            include_str!("finished.lua"),
+            include_str!("defaults.lua")
         );
         fs::write(session.script(), script)?;
         Ok(session)
     }
 
     fn script(&self) -> PathBuf {
-        self.dir.join("finished.lua")
+        self.dir.join("films.lua")
     }
 
     fn marker(&self) -> PathBuf {
@@ -323,7 +338,7 @@ mod tests {
     #[test]
     fn progress_reads_what_mpv_left() {
         let dir = TempDir::new();
-        let session = Session::create(7, dir.path("7")).unwrap();
+        let session = Session::create(7, dir.path("7"), "https://x.uk/f").unwrap();
         assert!(session.progress().is_none());
 
         fs::write(
@@ -338,12 +353,37 @@ mod tests {
         );
 
         // The next playing starts clean.
-        let session = Session::create(7, dir.path("7")).unwrap();
+        let session = Session::create(7, dir.path("7"), "https://x.uk/f").unwrap();
         assert!(session.progress().is_none());
         fs::write(session.marker(), "").unwrap();
         assert_eq!(
             json(&session),
             serde_json::json!({"id": 7, "position": 0.0, "finished": true})
         );
+    }
+
+    #[test]
+    fn mpv_gets_a_big_cache_only_for_streams() {
+        let dir = TempDir::new();
+        let script = |url: &str| {
+            let session = Session::create(7, dir.path("7"), url).unwrap();
+            let args = session.mpv_args();
+            let mut scripts = args.iter().filter_map(|a| a.strip_prefix("--script="));
+            let script = fs::read_to_string(scripts.next().unwrap()).unwrap();
+            assert_eq!(scripts.next(), None, "mpv.net only loads the last script");
+            assert!(script.contains("eof-reached"), "still marks finished films");
+            script
+        };
+        let stream = script("https://x.uk/f");
+        for option in [
+            r#"{hwdec = "auto-safe"}"#,
+            r#"["demuxer-max-bytes"] = "512MiB""#,
+            r#"["demuxer-max-back-bytes"] = "256MiB""#,
+        ] {
+            assert!(stream.contains(option), "{option}");
+        }
+        let saved = script(r"C:\Films\Ran (1985).mkv");
+        assert!(saved.contains(r#"{hwdec = "auto-safe"}"#));
+        assert!(!saved.contains("demuxer-max"));
     }
 }
