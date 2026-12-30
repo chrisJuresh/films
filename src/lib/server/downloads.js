@@ -161,6 +161,7 @@ export function createDownloads({ radarr, prowlarr = null, qb = null, fetchImpl 
     progress: q.progress, eta: q.eta, quality: q.quality !== 'Unknown' ? q.quality : null, size: q.size, message: q.message
   });
 
+  const sizeOf = (movie) => Number(movie.movieFile?.size) || Number(movie.sizeOnDisk) || null;
   const STARTING = { state: 'downloading', progress: null, message: null };
   const noteOf = (job) => (job && Date.now() - job.at < NOTE_TTL ? job.message : null);
   const isTaken = (job) => job?.state === 'taken' && Date.now() - job.at < TAKEN_TTL;
@@ -185,14 +186,14 @@ export function createDownloads({ radarr, prowlarr = null, qb = null, fetchImpl 
       return { state: 'ready', replacing: activity || null, file: {
         path: f.path || null, quality: f.quality?.quality?.name || null, resolution: f.mediaInfo?.resolution || null,
         videoCodec: f.mediaInfo?.videoCodec || null, audioCodec: f.mediaInfo?.audioCodec || null,
-        size: Number(f.size) || Number(movie.sizeOnDisk) || null, group: f.releaseGroup || null
+        size: sizeOf(movie), group: f.releaseGroup || null
       } };
     }
     if (activity) return activity;
     return movie.monitored ? { state: 'waiting', message: note } : { state: 'none', message: note };
   }
 
-  /** Every film Radarr knows: [{ imdbId, tmdbId, state, progress, message, added }].
+  /** Every film Radarr knows: [{ imdbId, tmdbId, state, progress, message, added, file }].
    *  A downloaded film with progress is having its file replaced. */
   let lastQueue = null;
   async function library() {
@@ -211,7 +212,8 @@ export function createDownloads({ radarr, prowlarr = null, qb = null, fetchImpl 
       const state = m.hasFile ? 'downloaded' : a ? (a.state === 'problem' ? 'error' : 'downloading') : m.monitored ? 'wanted' : null;
       const message = a?.message || (state === 'wanted' && notes.get(m.id)) || null;
       const progress = !a || state === 'error' ? null : a.state === 'importing' ? 100 : m.hasFile ? a.progress ?? 0 : a.progress;
-      return state ? [{ imdbId: m.imdbId || null, tmdbId: m.tmdbId || null, state, progress, message, added: m.added || null }] : [];
+      const file = m.hasFile && m.movieFile?.path ? { path: m.movieFile.path, size: sizeOf(m), added: m.movieFile.dateAdded || null } : null;
+      return state ? [{ imdbId: m.imdbId || null, tmdbId: m.tmdbId || null, state, progress, message, added: m.added || null, file }] : [];
     });
   }
 

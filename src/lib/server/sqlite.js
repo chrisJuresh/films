@@ -101,6 +101,23 @@ export function getDb() {
       progress INTEGER,                  -- 0-100 while downloading (or replacing a downloaded film), else null
       message  TEXT                      -- what went wrong, or what it is waiting for
     );
+    -- What the compressor made of each film's file (see compressor.js). Not tied to
+    -- films: when a manual film is merged into an official one, adopt() finds it by file.
+    CREATE TABLE IF NOT EXISTS film_compressed (
+      id_tspdt    INTEGER PRIMARY KEY,
+      source      TEXT NOT NULL,         -- the original, as Radarr names it
+      source_size INTEGER NOT NULL,
+      state       TEXT NOT NULL CHECK(state IN ('done','kept','failed')),
+      file        TEXT,                  -- the copy's name in the folder for them
+      size        INTEGER,
+      note        TEXT,                  -- why it was kept, or what went wrong
+      tries       INTEGER NOT NULL DEFAULT 0,
+      at          INTEGER NOT NULL       -- ms
+    );
+    CREATE TABLE IF NOT EXISTS user_settings (
+      cf_user    TEXT PRIMARY KEY,
+      compressed INTEGER NOT NULL DEFAULT 0   -- watch and save compressed copies, not originals
+    );
     CREATE INDEX IF NOT EXISTS film_download_state ON film_download(state);
     CREATE TABLE IF NOT EXISTS lb_unmatched (
       cf_user     TEXT NOT NULL,

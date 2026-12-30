@@ -10,26 +10,36 @@
   let video = $state(), problem = $state('');
   // svelte-ignore state_referenced_locally
   let startAt = resume > 5 ? resume : 0;
-  let saved = 0, hls = null, closed = false, stopStreaming = () => {};
+  let saved = 0, hls = null, closed = false, stopStreaming = () => {}, instead = null, restarts = 0;
 
   onMount(() => {
-    const player = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    start(player).catch((e) => { problem = e.message; });
+    start().catch((e) => { problem = e.message; });
     const leave = () => { remember(); stopStreaming(); };
     addEventListener('pagehide', leave);
     return () => { closed = true; removeEventListener('pagehide', leave); leave(); hls?.destroy(); };
   });
 
   /** Open the file itself if this browser can. Otherwise stream it in segments. */
-  async function start(player) {
+  async function start() {
     const library = import('hls.js/light');               // likely needed, so fetch it at the same time
     library.catch(() => {});
-    const { files, picture, segments } = await api(base);
+    const { file, direct, picture, problem: why } = await api(base);
+    if (why) throw new Error(why);
+    const original = !!picture && (await canShow(picture));
     if (closed) return;
-    const file = files.find((f) => video.canPlayType(f.type));
-    if (file) { video.src = `${base}?file=${file.file}`; return; }
-    if (!segments) throw new Error('This film’s file can’t be played in a browser.');
-    await stream((await library).default, player, !!picture && (await canShow(picture)));
+    const streamed = async (untouched) => stream((await library).default, file, untouched);
+    if (!direct || !video.canPlayType(direct) || (picture && !original)) return streamed(original);
+    instead = () => streamed(false);                       // if it turns out it can't play it after all
+    video.src = `${base}?file=${file}`;
+  }
+
+  /** Playing failed. Carry on from the same moment in another way, if there is one left. */
+  function failed(next) {
+    startAt = video?.currentTime || startAt;
+    hls?.destroy(); hls = null;
+    stopStreaming();
+    const giveUp = () => { problem = 'This film wouldn’t play here.'; };
+    if (next) next().catch(giveUp); else giveUp();
   }
 
   /** Can it show the untouched picture, without stuttering? Many can't manage 4K. */
@@ -42,8 +52,9 @@
     } catch { return true; }
   }
 
-  async function stream(Hls, player, original) {
-    const url = `${base}/film.m3u8?player=${player}&at=${Math.floor(startAt)}${original ? '' : '&original=0'}`;
+  async function stream(Hls, file, original) {
+    const player = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const url = `${base}/film.m3u8?file=${file}&player=${player}&at=${Math.floor(startAt)}${original ? '' : '&original=0'}`;
     stopStreaming = () => { fetch(url, { method: 'DELETE', keepalive: true }).catch(() => {}); };
     if (closed) return;
     if (!Hls.isSupported()) { video.src = url; return; }     // iPhones play HLS by themselves
@@ -66,14 +77,19 @@
       hls.config.maxBufferLength = Math.min(30, 640e6 / bitrate);
       hls.config.backBufferLength = Math.min(60, 320e6 / bitrate);
     });
-    let recovered = false;
+    let recovered = false, waited = 0;
+    hls.on(Hls.Events.FRAG_LOADED, () => { waited = 0; });
     hls.on(Hls.Events.ERROR, (_, e) => {
       if (!e.fatal || closed) return;
       if (e.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered) { recovered = true; hls.recoverMediaError(); return; }
-      startAt = video.currentTime || startAt;
-      hls.destroy(); hls = null;
-      if (original) stream(Hls, player, false);                 // it said it could show this picture, but couldn't
-      else problem = 'This film wouldn’t play here.';
+      // The connection or the server is away. What has arrived plays on; keep asking for the rest for five minutes.
+      const status = e.response?.code || 0;
+      if (e.type === Hls.ErrorTypes.NETWORK_ERROR && (status === 0 || status === 502 || status >= 504) && waited++ < 100) {
+        setTimeout(() => { if (hls && !closed) { if (hls.levels.length) hls.startLoad(); else hls.loadSource(url); } }, 3000);
+        return;
+      }
+      // Either it couldn't show the untouched picture after all, or converting has to start over.
+      failed(original || restarts++ < 2 ? () => stream(Hls, file, false) : null);
     });
     hls.loadSource(url);
     hls.attachMedia(video);
@@ -103,7 +119,7 @@
   <div class="frame">
     <!-- svelte-ignore a11y_media_has_caption -->
     <video bind:this={video} controls playsinline onloadedmetadata={onReady} ontimeupdate={onTime} onpause={remember} onended={onEnded}
-           onerror={() => { if (!hls && video?.error) problem = 'This film wouldn’t play here.'; }}></video>
+           onerror={() => { if (!hls && video?.error) { const next = instead; instead = null; failed(next); } }}></video>
     <button class="icon-btn close" onclick={onclose} aria-label="Close player" title="Close player (Esc)"><Icon name="x" size={16} /></button>
   </div>
   {#if problem}

@@ -1,4 +1,4 @@
-import { counts, downloadCounts } from '$lib/server/db.js';
+import { counts, downloadCounts, wantsCompressed } from '$lib/server/db.js';
 import { getFacets } from '$lib/server/catalogue.js';
 import { metaProviders } from '$lib/server/meta.js';
 import { downloadsConfigured, refreshLibrary } from '$lib/server/library.js';
@@ -16,7 +16,7 @@ export function load({ locals, depends }) {
     user: demo ? null : locals.user,
     // Omitted outright in the demo (not nulled): the key itself would otherwise
     // sit in the serialised page payload describing a library that isn't here.
-    ...(demo ? {} : { downloads: downloadsConfigured() ? downloadCounts() : null }),
+    ...(demo ? {} : { downloads: downloadsConfigured() ? downloadCounts() : null, compressed: wantsCompressed(locals.user) }),
     demo,
     github: GITHUB_URL
   };

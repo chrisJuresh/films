@@ -26,6 +26,13 @@
     finally { ending = null; }
   }
 
+  /* ---- compressed copies ---- */
+  let packing = $derived(data.compressing);
+  async function tryAgain(id) {
+    try { await api(`/api/library/${id}/copy`, { method: 'POST' }); await invalidate('app:library'); toast('It will be compressed next.'); }
+    catch (e) { toast(e.message, 'error'); }
+  }
+
   /* ---- films saved on this PC (desktop app) ---- */
   const ORDER = ['saving', 'moving', 'failed', 'partial', 'saved'];
   let films = $state({});                            // id -> catalogue row, or null if it has none
@@ -67,7 +74,7 @@
   <p class="lede">Films on their way to your library{isApp ? ', and the ones saved on this PC' : ''}.
     {#if ready}<a href="/?library=downloaded">{ready.toLocaleString()} {ready === 1 ? 'film is' : 'films are'} ready to watch</a>.{/if}</p>
 
-  {#if quiet && !(isApp && local.length)}
+  {#if quiet && !(isApp && local.length) && !packing?.now && !packing?.left}
     <div class="empty-state">
       <Icon name="download" size={32} />
       <h2>Nothing is downloading</h2>
@@ -130,6 +137,29 @@
     </section>
   {/if}
 
+  {#if packing && (packing.now || packing.left || packing.failed.length || packing.done)}
+    <section>
+      <h2>Compressed copies <span>{packing.done.toLocaleString()} made{packing.before > packing.after ? ` · ${fileSize(packing.after)} instead of ${fileSize(packing.before)}` : ''}</span></h2>
+      <p class="hint">
+        {#if packing.paused}<span class="held"><Icon name="alert" size={14} /> On hold: {packing.paused}</span>
+        {:else if packing.left}{packing.left.toLocaleString()} more {packing.left === 1 ? 'film' : 'films'} to go. It carries on by itself, newest first, and each takes a few hours.
+        {:else if !packing.now}Every film has been looked at. New downloads are compressed when they arrive.
+        {:else}This is the last one. New downloads are compressed when they arrive.{/if}
+      </p>
+      <ul>
+        {#if packing.now?.film}
+          <FilmRow id={packing.now.id} film={packing.now.film} {findPosters} progress={packing.now.percent}
+                   note={packing.now.percent == null ? 'Finding the smallest size that looks the same' : `Compressing · ${packing.now.percent}%`} />
+        {/if}
+        {#each packing.failed as f (f.id)}
+          <FilmRow id={f.id} film={f.film} {findPosters} warn note={`Couldn’t be compressed: ${f.note}`}>
+            <button class="btn small" onclick={() => tryAgain(f.id)}>Try again</button>
+          </FilmRow>
+        {/each}
+      </ul>
+    </section>
+  {/if}
+
   {#if isApp}
     <section>
       <h2>On this PC {#if local.length}<span>{local.length}{localBytes ? ` · ${fileSize(localBytes)}` : ''}</span>{/if}
@@ -168,5 +198,6 @@
   .hint { margin: -6px 0 13px; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
   .where { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; margin: -4px 0 14px; color: var(--muted); font-size: 13.5px; }
   ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .held { display: inline-flex; align-items: center; gap: 6px; color: var(--warn); }
   .lede a { color: var(--accent); }
 </style>

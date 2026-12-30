@@ -97,7 +97,8 @@ async function inspect(path, size) {
     path, duration: end, dolbyOnly, interlaced, rate: steadyRate(v, interlaced), reorders: v.has_b_frames > 0, tag: v.codec_tag_string, height: v.height, width: v.width, codec, audio: a?.codec_name || null, video: v.index, sound: a?.index ?? null,
     hdr: { smpte2084: 'PQ', 'arib-std-b67': 'HLG' }[v.color_transfer] || null, hevc: v.codec_name === 'hevc',
     copyAudio: a?.codec_name === 'aac' && a.profile === 'LC' && a.channels <= 2,
-    container: /\.webm$/i.test(path) ? 'video/webm' : /\.(mp4|m4v|mov)$/i.test(path) ? 'video/mp4' : null, vcodec: v.codec_name,
+    // Browsers know Matroska as WebM, if it only has these inside.
+    container: /\.(mp4|m4v|mov)$/i.test(path) ? 'video/mp4' : /\.(mkv|webm)$/i.test(path) && /^(av1|vp8|vp9)$/.test(v.codec_name) && /^(opus|vorbis|undefined)$/.test(a?.codec_name) ? 'video/webm' : null, vcodec: v.codec_name,
     fps: n > 0 && d > 0 ? n / d : 24, bitrate: Math.round((size * 8) / duration), cuts
   };
 }

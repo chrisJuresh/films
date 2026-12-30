@@ -41,7 +41,7 @@ export class FilmLibrary {
       invalidate('app:library');
       if (next.state === 'ready') toast(`“${displayTitle(this.#film.title)}” is ready to watch.`, 'ok');
     }
-    this.#again(next.encode?.state === 'running' || next.replacing ? 4000 : POLL_MS[next.state]);
+    this.#again(next.copy?.state === 'working' || next.replacing ? 4000 : next.copy?.state === 'queued' ? 20_000 : POLL_MS[next.state]);
   }
   #again(ms) {
     if (ms && !this.#stopped) this.#timer = setTimeout(() => (document.hidden ? this.#again(ms) : this.refresh()), ms);
@@ -63,5 +63,5 @@ export class FilmLibrary {
       replacing ? 'Replacement cancelled. You still have the film.' : ['waiting', 'searching'].includes(state) ? 'No longer looking for this film.' : 'Download cancelled.');
   }
   choose(guid) { return this.#act(() => api(`${this.url}/releases`, { method: 'POST', body: { guid } })); }
-  makeCopy() { return this.#act(() => api(`${this.url}/copy`, { method: 'POST' })); }
+  makeCopy() { return this.#act(() => api(`${this.url}/copy`, { method: 'POST' }), 'This film will be compressed next.'); }
 }

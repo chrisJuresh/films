@@ -1,25 +1,24 @@
-import { error, json } from '@sveltejs/kit';
-import { encodedFile, fileResponse } from '$lib/server/media.js';
+import { json } from '@sveltejs/kit';
+import { wantsCompressed } from '$lib/server/db.js';
+import { pickFile } from '$lib/server/files.js';
+import { fileResponse } from '$lib/server/media.js';
 import { directType } from '$lib/server/streaming.js';
 import { requireFilm } from '$lib/server/request.js';
-import { copyOf, originalOf } from './files.js';
+import { filmNamed } from './film.js';
 
-/** How this film can be watched in a browser: files it might open as they are, best
- *  first, and what the picture is, for when it has to be streamed in segments. */
-export async function GET({ params, url, request }) {
-  const film = requireFilm(params);
-  const wanted = url.searchParams.get('file');
-  if (wanted === 'copy' && copyOf(film)) return fileResponse(encodedFile(film.id_tspdt), request.headers.get('range'));
-  const original = await originalOf(film);
+/** How to watch this film in a browser. With ?file, that file as it is. Without, which file
+ *  this person gets, what to ask their browser about it, and whether it can be streamed. */
+export async function GET({ params, url, request, locals }) {
+  const film = requireFilm(params), wanted = url.searchParams.get('file');
   if (wanted) {
-    if (wanted !== 'original' || !original) throw error(409, 'There is no file to play yet.');
-    return fileResponse(original.path, request.headers.get('range'));
+    const { path, container } = await filmNamed(film, wanted);
+    return fileResponse(path, request.headers.get('range'), { ifRange: request.headers.get('if-range'), ...(container && { type: container }) });
   }
-
-  const copy = await copyOf(film)?.catch(() => null);
-  if (!original && !copy) throw error(409, 'There is no file to play yet.');
-  const files = [copy && { file: 'copy', type: directType(copy) }, original && { file: 'original', type: directType(original) }].filter((f) => f?.type);
-  return json({ files, picture: original?.cuts ? {
-    type: `video/mp4; codecs="${original.codec}"`, width: original.width, height: original.height, bitrate: original.bitrate, framerate: original.fps
-  } : null, segments: !!original });
+  const { name } = await pickFile(film, { compressed: wantsCompressed(locals.user) });
+  const file = await filmNamed(film, name);
+  return json({
+    file: name, direct: directType(file),
+    picture: file.cuts ? { type: `video/mp4; codecs="${file.codec}"`, width: file.width, height: file.height, bitrate: file.bitrate, framerate: file.fps } : null,
+    problem: file.dolbyOnly ? 'This film’s picture is only in Dolby Vision, which browsers can’t show properly.' : null
+  });
 }

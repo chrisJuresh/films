@@ -5,7 +5,9 @@ import { createRadarr } from './radarrClient.js';
 import { createProwlarr } from './prowlarrClient.js';
 import { createQb } from './qbittorrentClient.js';
 import { createDownloads, DownloadError } from './downloads.js';
-import { getFilmBasic, isTv, syncFilmDownloads } from './db.js';
+import { createCompressor } from './compressor.js';
+import { COMPRESSED_DIR, dropOldCopy, resolveSource } from './media.js';
+import { compressedStore, getFilmBasic, isTv, syncFilmDownloads } from './db.js';
 
 const baseUrl = (raw) => {
   try {
@@ -29,12 +31,22 @@ function downloads() {
     qb: qb.baseUrl && qb.username ? createQb(qb) : null
   });
   if (qb.baseUrl && qb.username) setInterval(_downloads.importFinished, 30_000).unref();
+  // Nothing else reads the library while nobody is visiting, and new films need compressing.
+  setTimeout(() => refreshLibrary(), 20_000).unref();
+  setInterval(() => refreshLibrary(), 5 * 60_000).unref();
   setTimeout(lookAgain, 2 * 60_000).unref();
   setInterval(lookAgain, 20 * 60_000).unref();
   return _downloads;
 }
 
 export const downloadsConfigured = () => !!downloads();
+
+export const compressing = () => downloadsConfigured() && env.COMPRESS !== '0';
+let _compressor;
+export const compressor = () => (_compressor ??= createCompressor({
+  store: compressedStore(), resolve: resolveSource, dir: COMPRESSED_DIR, onDone: dropOldCopy,
+  reserve: (Number(env.COMPRESSED_RESERVE_GB) || 50) * 1e9
+}));
 
 const target = (film) => ({ id: film.id_tspdt, imdbId: film.imdb_id, tmdbId: isTv(film.title) ? null : film.tmdb_id, title: displayTitle(film.title), year: film.year });
 function configured() {
@@ -99,7 +111,9 @@ export function refreshLibrary(maxAgeMs = 45_000) {
   if (_refreshing && maxAgeMs === 0) return _refreshing.then(() => refreshLibrary(0));   // that one may predate the change
   _refreshing ??= downloads().library()
     .then((films) => {
-      _waiting = syncFilmDownloads(films).filter((f) => f.state === 'wanted').sort((a, b) => String(b.added).localeCompare(String(a.added)));
+      const matched = syncFilmDownloads(films);
+      if (compressing()) compressor().setLibrary(matched.filter((f) => f.state === 'downloaded' && f.progress == null));   // not ones being replaced
+      _waiting = matched.filter((f) => f.state === 'wanted').sort((a, b) => String(b.added).localeCompare(String(a.added)));
       _refreshed = Date.now();
     })
     .catch(() => { _refreshed = Date.now(); })

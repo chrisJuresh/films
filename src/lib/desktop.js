@@ -3,7 +3,7 @@
 // added in 0.2 are only offered when `modern` says they exist.
 import { writable, derived, get } from 'svelte/store';
 import { api } from './api.js';
-import { confirmAction, toast } from './stores.js';
+import { compressedOnly, confirmAction, toast } from './stores.js';
 import { displayTitle, folderName, inAppFolder, parentFolder, sameFolder, withFolder } from './util.js';
 
 const tauri = typeof window === 'undefined' ? null : window.__TAURI__;
@@ -80,7 +80,15 @@ export async function chooseSaveFolder() {
 /* mpv and the downloader sign in to Cloudflare with a service token, if there is one. */
 let _auth;
 const auth = () => (_auth ??= api('/api/app-auth').catch(() => { _auth = undefined; return {}; }));
-const sourceUrl = (id) => new URL(`/api/source/${id}`, location.origin).href;
+// They aren't signed in as anyone, so the link says which file this person wants.
+async function sourceUrl(id) {
+  let which = '';
+  if (get(compressedOnly)) {
+    const now = await api(`/api/library/${id}`).catch(() => null);
+    which = now?.copy?.state === 'done' || now?.state === 'unreachable' ? '?copy=1' : '?copy=soon';
+  }
+  return new URL(`/api/source/${id}${which}`, location.origin).href;
+}
 
 /** Save a film in the usual folder, or just this one in `dir` ('' for the app's own folder). */
 export async function saveToPc(film, dir) {
@@ -90,7 +98,7 @@ export async function saveToPc(film, dir) {
     if (dir !== undefined && get(modern)) await dropPartElsewhere(id, dir);
     const { cfId, cfSecret } = await auth();
     const path = await invoke('download_to_pc', {
-      url: sourceUrl(id), id, ext: 'mkv', dest: (dir ?? get(saveFolder)) || null, cfId, cfSecret,
+      url: await sourceUrl(id), id, ext: 'mkv', dest: (dir ?? get(saveFolder)) || null, cfId, cfSecret,
       title: film.year ? `${title} (${film.year})` : title
     });
     setSave(id, { state: 'saved', path, error: null });
@@ -174,7 +182,7 @@ export async function playInApp(film, { player = get(hasMpv) ? 'mpv' : 'default'
   try {
     const { cfId, cfSecret } = local ? {} : await auth();
     const used = await invoke('open_in_player', {
-      url: local || sourceUrl(film.id_tspdt), title: displayTitle(film.title), prefer: player,
+      url: local || await sourceUrl(film.id_tspdt), title: displayTitle(film.title), prefer: player,
       filmId: film.id_tspdt, resume, cfId, cfSecret
     });
     toast(`Opening in ${used}…`, 'ok');
