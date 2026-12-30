@@ -2,7 +2,8 @@ name: desktop-build
 
 # Builds the Tauri desktop app into installers (Windows .exe/.msi, macOS .dmg,
 # Linux .AppImage/.deb) and publishes them as a GitHub Release, so there's a
-# downloadable .exe without building anything by hand.
+# downloadable .exe without building anything by hand. Installed apps update
+# themselves from the release's latest.json.
 #
 # Runs automatically when anything under desktop/ changes, and can be started
 # by hand from the Actions tab (the "Run workflow" button).
@@ -53,11 +54,15 @@ jobs:
           npx @tauri-apps/cli icon ../static/favicon.svg
 
       - name: Build + publish installers
-        uses: tauri-apps/tauri-action@v0
+        # Pinned to v0.6.2 because it is handed the key that signs updates.
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: desktop
+          updaterJsonPreferNsis: true
           tagName: films-desktop-v__VERSION__
           releaseName: 'Film Index desktop v__VERSION__'
           releaseBody: |
@@ -68,3 +73,24 @@ jobs:
             First launch: sign in through Cloudflare Access in the window.
           releaseDraft: false
           prerelease: false
+
+  # The three builds each add themselves to latest.json. If two did so at the same
+  # moment one is missing, and apps on that system would never see the update.
+  # Re-running that system's build adds it.
+  check-updates:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Every system is in latest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq -r .version desktop/src-tauri/tauri.conf.json)
+          gh release download "films-desktop-v$version" --pattern latest.json
+          jq -e --arg version "$version" '
+            .version == $version and
+            (["windows-x86_64", "darwin-aarch64", "linux-x86_64"] - (.platforms | keys) == [])
+          ' latest.json || { cat latest.json; exit 1; }

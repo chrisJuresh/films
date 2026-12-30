@@ -33,7 +33,7 @@ It runs on my home server at **films.chrisj.uk**, behind a Cloudflare Tunnel wit
 
 - **In the browser**: plays the file directly when the codec allows, streams an on-the-fly Intel iGPU (VAAPI) transcode when it doesn't, or builds a one-time seekable SVT-AV1 10-bit copy (HDR sources tone-mapped to SDR) with live encode progress.
 - **In mpv** via the desktop app: streams the untouched original (no lossy re-encode), authenticates through Cloudflare Access automatically, resumes where you left off, and reports the position back so your watched-% stays in sync.
-- **Offline**: "Save to PC" downloads the source file to any folder with resume-after-disconnect (HTTP Range), retry, and app-wide progress.
+- **Offline**: "Save to PC" downloads the source file to any folder (and moves it between folders and drives later) with resume-after-disconnect (HTTP Range), retry, and app-wide progress.
 - Playback position is stored per user across all three modes.
 
 ## Architecture
@@ -128,7 +128,7 @@ CI/CD: every push to `main` that touches the app builds `deploy/Dockerfile` and 
 
 ## Desktop app
 
-A thin Tauri v2 wrapper around the site that adds native playback and offline copies — see [`desktop/README.md`](desktop/README.md). Installers for Windows (`.exe`/`.msi`), macOS (`.dmg`) and Linux (`.AppImage`/`.deb`/`.rpm`) are built by CI on a three-OS matrix and published on [GitHub Releases](https://github.com/chrisJuresh/films/releases/latest); the app checks for updates itself.
+A thin Tauri v2 wrapper around the site that adds native playback and offline copies — see [`desktop/README.md`](desktop/README.md). Installers for Windows (`.exe`/`.msi`), macOS (`.dmg`) and Linux (`.AppImage`/`.deb`/`.rpm`) are built by CI on a three-OS matrix and published on [GitHub Releases](https://github.com/chrisJuresh/films/releases/latest); the app updates itself when it opens.
 
 
 ## Status & limitations
