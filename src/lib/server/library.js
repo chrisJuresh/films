@@ -93,15 +93,22 @@ export async function chooseRelease(film, guid) {
 export const filmTorrents = (film) => configured().torrents(target(film));
 export const torrentFile = (hash) => createQb({ baseUrl: baseUrl(env.QBITTORRENT_URL), username: text(env.QBITTORRENT_USER), password: env.QBITTORRENT_PASS ?? '' }).export(hash);
 
-// Path + codecs of a film's file. Players ask for it on every seek, so remember it briefly.
+// Path + codecs of a film's file, or null if it has none. Players ask for it on every seek, so
+// remember it briefly, and for longer while Radarr can't say. Throws if nobody knows.
 const _files = new Map();
 export async function libraryFile(film) {
   const hit = _files.get(film.id_tspdt);
   if (hit && Date.now() - hit.at < 60_000) return hit.file;
-  const s = await filmStatus(film);
-  const file = s.state === 'ready' && s.file.path ? s.file : null;
-  if (file) _files.set(film.id_tspdt, { file, at: Date.now() });
-  return file;
+  try {
+    const s = await filmStatus(film);
+    if (s.state === 'searching') throw new Error('Radarr is looking for another release.');     // it isn't asked meanwhile
+    const file = s.state === 'ready' && s.file.path ? s.file : null;
+    if (file) _files.set(film.id_tspdt, { file, at: Date.now() }); else _files.delete(film.id_tspdt);
+    return file;
+  } catch (e) {
+    if (hit) return hit.file;
+    throw e;
+  }
 }
 
 // Radarr's view of the whole library, copied into film_download so the catalogue
