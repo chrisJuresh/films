@@ -1,7 +1,7 @@
 // Which version of a film the browser plays, and how far ahead it gets first.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { aheadNeeded, headStart, pickVersion, screenSize, secondsHeld, versionLabel } from '../src/lib/quality.js';
+import { aheadNeeded, headStart, pickVersion, reach, screenSize, versionLabel } from '../src/lib/quality.js';
 
 const HOUR = 3600;
 /** A film from its bitrate in each ten minutes, in Mb/s. */
@@ -63,11 +63,13 @@ test('a busy scene later on counts too, as browsers can only hold so much', () =
   assert.equal(aheadNeeded({ version: v[0], ...about, from: 0, speed: 50e6 }).last, false);
 });
 
-test('a browser holds more seconds of a quiet scene than of a busy one', () => {
+test('a browser gets as far ahead as whole pieces fit, further in a quiet scene than a busy one', () => {
   const about = { version: { ...versions[0], bitrate: 40e6 }, profile: filmOf(20, 60), bitrate: 40e6 };
-  assert.equal(Math.round(secondsHeld({ ...about, from: 0 })), 44);
-  assert.equal(Math.round(secondsHeld({ ...about, from: 700 })), 15);
-  assert.equal(Math.round(secondsHeld({ ...about, version: versions[1], from: 0 })), 65);
+  const pieces = Array.from({ length: 120 }, (_, i) => ({ start: i * 10, end: i * 10 + 10 }));
+  assert.deepEqual(reach(pieces, { ...about, from: 5 }), { until: 35.1, held: 45 });         // five of 25 MB
+  assert.deepEqual(reach(pieces, { ...about, from: 700 }), { until: 10.1, held: 20 });       // always the next one, at 75 MB each
+  assert.deepEqual(reach(pieces, { ...about, from: 1195 }), { until: 0.1, held: 5 });
+  assert.deepEqual(reach([], { ...about, from: 0 }), { until: 10, held: 10 });
 });
 
 test('what you choose is what you get, however slow the connection', () => {
@@ -84,7 +86,7 @@ test('choosing more than a film has gives you the film as it is', () => {
 });
 
 test('a converted film waits for longer when the server only just keeps up', () => {
-  const need = (pace, stalls = 0) => aheadNeeded({ version: versions[1], ...disc, from: 0, speed: 90e6, pace, stalls });
+  const need = (pace, stalls = 0) => aheadNeeded({ version: versions[1], ...disc, from: 0, speed: 90e6, pace, stalls, held: 60 });
   assert.ok(need(2).seconds < 5);
   assert.ok(need(1.1).seconds > need(2).seconds);
   assert.ok(need(0.8).seconds > 300);

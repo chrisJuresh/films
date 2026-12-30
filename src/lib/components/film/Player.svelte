@@ -3,7 +3,7 @@
   import Icon from '../Icon.svelte';
   import Menu from '../Menu.svelte';
   import { api } from '$lib/api.js';
-  import { aheadNeeded, pickVersion, screenSize, secondsHeld, versionLabel } from '$lib/quality.js';
+  import { aheadNeeded, pickVersion, reach, screenSize, versionLabel } from '$lib/quality.js';
   import { isApp, store, stored } from '$lib/desktop.js';
   import { panel } from '$lib/panel.js';
   let { film, resume = 0, onposition, onclose } = $props();
@@ -116,7 +116,12 @@
   const parts = () => Array.from(video.buffered, (_, i) => [video.buffered.start(i), video.buffered.end(i)]);
   const GAP = 0.4;                                     // parts can start a moment late, or miss a little sound where they meet
   const ahead = () => parts().reduce((to, [start, end]) => (start <= to + GAP && end > to ? end : to), video.currentTime) - video.currentTime;
-  const room = () => secondsHeld({ version, profile: about.profile, bitrate: about.bitrate, from: startAt || video.currentTime });
+  /** How far ahead the browser has room for, which hls.js is told as the film goes on. */
+  function room() {
+    const next = reach(hls.levels[0]?.details?.fragments ?? [], { version, profile: about.profile, bitrate: about.bitrate, from: startAt || video.currentTime });
+    hls.config.maxBufferLength = hls.config.maxMaxBufferLength = next.until;
+    return next.held;
+  }
   /** If the film stands just before a part that is here, step to it. (hls.js won't at speed 0.) */
   function stepOver() {
     const { currentTime } = video, all = parts();
@@ -136,8 +141,8 @@
     const since = Date.now();
     const look = () => {
       if (stepOver()) return;
-      const from = video.currentTime, left = (video.duration || Infinity) - from, now = ahead(), most = room() * 0.85;
-      const { seconds: need, last } = aheadNeeded({ version, profile: about.profile, bitrate: about.bitrate, from, speed: speed(), rate, pace: pace(), stalls });
+      const from = video.currentTime, left = (video.duration || Infinity) - from, now = ahead(), most = room() - 0.5;
+      const { seconds: need, last } = aheadNeeded({ version, profile: about.profile, bitrate: about.bitrate, from, speed: speed(), rate, pace: pace(), stalls, held: most });
       if (!video.seeking && now > 0 && now >= Math.min(need, most, left - 1)) return release();
       video.playbackRate = 0;
       if (Date.now() - since < 1200) return;
@@ -159,18 +164,17 @@
     const url = `${base}/film.m3u8?file=${about.file}&player=${player}&at=${Math.floor(startAt)}&quality=${version.name}`;
     stopStreaming = () => { fetch(url, { method: 'DELETE', keepalive: true }).catch(() => {}); };
     if (!Hls.isSupported()) { video.src = url; return; }     // iPhones play HLS by themselves
-    const most = room();
     hls = new Hls({
-      startPosition: startAt || -1, maxBufferLength: most, maxMaxBufferLength: most, backBufferLength: Math.min(60, 32e7 / version.bitrate),
+      startPosition: startAt || -1, maxBufferLength: 1, maxMaxBufferLength: 1, maxBufferHole: GAP, backBufferLength: Math.min(60, 8e7 / version.bitrate),
       fragLoadPolicy: { default: { maxTimeToFirstByteMs: 30_000, maxLoadTimeMs: 120_000,
         timeoutRetry: { maxNumRetry: 2, retryDelayMs: 0, maxRetryDelayMs: 0 }, errorRetry: { maxNumRetry: 3, retryDelayMs: 1000, maxRetryDelayMs: 4000 } } }
     });
     let recovered = false, waited = 0;
+    hls.on(Hls.Events.LEVEL_LOADED, room);
     hls.on(Hls.Events.FRAG_LOADING, (_, { frag }) => { if (frag.sn !== 'initSegment') loadingFrom = frag.start; });
     hls.on(Hls.Events.FRAG_LOADED, (_, { frag: { sn, duration, stats: { loading, loaded } } }) => {
       waited = 0;
       if (sn === 'initSegment') return;
-      hls.config.maxBufferLength = hls.config.maxMaxBufferLength = room();      // busy scenes take more of it
       timed(loaded, loading.end - loading.first);          // how fast it came, not how long it took to make
       pieces.push({ at: performance.now(), seconds: duration });
     });
@@ -237,7 +241,7 @@
     onposition(saved, duration);
     api(`/api/playback/${film.id_tspdt}`, { method: 'POST', body: { position: saved, duration }, keepalive: true }).catch(() => {});
   }
-  function onTime() { if (Math.abs(video.currentTime - saved) >= 10) remember(); }
+  function onTime() { if (hls) room(); if (Math.abs(video.currentTime - saved) >= 10) remember(); }
   function onEnded() {
     saved = 0;                                       // nothing left to resume
     onposition(0, null);

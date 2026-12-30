@@ -22,6 +22,7 @@ import { hdrTable } from './hdr.js';
 
 const SEGMENT_SECONDS = 2;                                // or a little more. A skip has to wait for a whole one
 const MAX_GAP = 20;                                       // keyframes further apart than this make skipping slow
+const MAX_PAIR = 145e6;                                   // bytes. Browsers have to hold two neighbouring segments
 const AHEAD = 6, AHEAD_BYTES = 96e6;                      // how far to work ahead of the viewer
 const MAX_SESSIONS = 6, IDLE_MS = 60_000;
 const SHIFT = 10;                                         // keeps every time positive; players only look at differences
@@ -112,9 +113,15 @@ async function inspect(path, size) {
   const index = await keyframesOf(path).catch(() => null), keyframes = index?.times;
   let end = pictureEnd(v, duration, keyframes);
   if (keyframes && end - keyframes.at(-1) > MAX_GAP) end = (await lastPicture(path, v.index, keyframes.at(-1)).catch(() => null)) ?? end;
-  const cuts = codec ? cutAt(keyframes, end) : null;
   const [n, d] = String(v.avg_frame_rate || '').split('/').map(Number);
   const bitrate = Math.round((size * 8) / duration), alone = Number(v.tags?.BPS || v.tags?.['BPS-eng']);
+  // Untouched, only the picture is sent, with one small sound track: discs often have many large ones.
+  const sent = Math.min(bitrate, alone > 0 ? alone + 192e3 : Infinity);
+  let cuts = codec ? cutAt(keyframes, end) : null;
+  if (cuts && index.bytes) {
+    const places = cuts.map((t) => index.bytes[keyframes.indexOf(t)]);
+    if (places.some((place, i) => ((places[i + 2] ?? size) - place) * (sent / bitrate) > MAX_PAIR)) cuts = null;
+  }
   return {
     path, duration: end, dolbyOnly, interlaced, rate: steadyRate(v, interlaced), reorders: v.has_b_frames > 0, tag: v.codec_tag_string, height: v.height, width: v.width, codec, audio: a?.codec_name || null, video: v.index, sound: a?.index ?? null,
     hdr: { smpte2084: 'PQ', 'arib-std-b67': 'HLG' }[v.color_transfer] || null, hevc: v.codec_name === 'hevc',
@@ -124,8 +131,7 @@ async function inspect(path, size) {
     // Browsers know Matroska as WebM, if it only has these inside.
     container: /\.(mp4|m4v|mov)$/i.test(path) ? 'video/mp4' : /\.(mkv|webm)$/i.test(path) && /^(av1|vp8|vp9)$/.test(v.codec_name) && /^(opus|vorbis|undefined)$/.test(a?.codec_name) ? 'video/webm' : null, vcodec: v.codec_name,
     fps: n > 0 && d > 0 ? n / d : 24, bitrate, cuts,
-    // Untouched, only the picture is sent, with one small sound track: discs often have many large ones.
-    sent: Math.min(bitrate, alone > 0 ? alone + 192e3 : Infinity), profile: spread(index, duration, size)
+    sent, profile: spread(index, duration, size)
   };
 }
 
