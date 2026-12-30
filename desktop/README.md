@@ -38,7 +38,8 @@ fetches each part of the film once, for watching and saving alike.
   if it takes that to play through. It is deleted when mpv closes, or when the app next opens.
 - An unfinished save is a `.saving` file, which can have gaps. The `.part` files of version 0.3 have
   none, and carry on as `.saving` files.
-- If the window is closed while mpv plays, the app stays out of sight until mpv closes.
+- If the window is closed while mpv plays, the app stays out of sight until mpv closes. Opening the
+  app again brings the window back: there is only ever one copy.
 - If any of this fails, mpv plays from the site, as in version 0.3. The film is then downloaded twice
   if it is also being saved. That is always so on a drive that can't hold files with gaps (exFAT).
 
@@ -51,7 +52,7 @@ You need [Rust](https://rustup.rs), Node, and Tauri's
 cd desktop
 npm install
 npm run tauri icon ../static/favicon.svg   # once; the icons aren't in git
-npm run dev                                # run it
+npm run dev                                # run it, with the installed app closed
 npm run build -- --no-sign                 # make an installer
 cd src-tauri && cargo test
 ```
@@ -74,7 +75,6 @@ it downloads the installer, checks its signature, installs it and starts again.
 
 - If anything goes wrong the app just opens, and tries that version again a day later. Meanwhile the
   site shows an "Update the app" link.
-- It doesn't update while another copy of the app is open, as that could be saving a film.
 - On Linux only the AppImage updates itself. The `.deb` and `.rpm` have to be installed by hand.
 - Updates are signed with a private key that is not in this repo. GitHub has it as the secrets
   `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; the matching public key is in
