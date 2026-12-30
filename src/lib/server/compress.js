@@ -1,11 +1,13 @@
 // Making the compressed copy of a film: as small as it can be while nobody could
 // tell it from the original on the screen it is made for, a Dell S3220DGF (32",
-// 2560x1440, 10-bit, HDR), or through a hi-fi. The original is only ever read.
+// 2560x1440, with its HDR off), or through a hi-fi. The original is only ever read.
 //
 //   picture   AV1, 10-bit. Never scaled up, and only down to what the screen can show.
-//             HDR stays HDR. The quality is found per film: short clips from across it
-//             are compressed and compared with the original, and the smallest setting
-//             that still can't be told apart is used for the whole film.
+//             The quality is found per film: short clips from across it are compressed
+//             and compared with the original, and the smallest setting that still can't
+//             be told apart is used for the whole film. HDR stays HDR in the copy, for
+//             the player to convert as it does the original's, but the two are compared
+//             as ordinary video, since that is what this screen shows.
 //   sound     every track, with all its channels: Opus at rates where listening tests
 //             can't separate it from the source. Tracks that are already AAC, MP3 or
 //             Opus are left as they are, since compressing them twice would only hurt.
@@ -39,7 +41,7 @@ export async function selfTest() {
   try {
     const film = ['-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=24:duration=0.5'];
     await run(FFMPEG, ['-hide_banner', '-nostdin', '-y', '-v', 'error', ...film, '-vf', 'format=yuv420p10le', ...pictureCodec(CRF.start), 'clip.mkv'], { cwd: dir });
-    await run(FFMPEG, ['-hide_banner', '-nostdin', '-v', 'error', '-i', 'clip.mkv', ...film, '-lavfi', '[1:v]format=yuv420p10le[o];[0:v][o]libvmaf', '-f', 'null', '-'], { cwd: dir });
+    await run(FFMPEG, ['-hide_banner', '-nostdin', '-v', 'error', '-i', 'clip.mkv', ...film, '-lavfi', `[1:v]format=yuv420p10le${asSeen({ color_transfer: 'smpte2084' })}[o];[0:v]format=yuv420p10le${asSeen({ color_transfer: 'smpte2084' })}[c];[c][o]libvmaf`, '-f', 'null', '-'], { cwd: dir });
     await probe(join(dir, 'clip.mkv'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
@@ -97,6 +99,12 @@ export function pictureFilter(v) {
   const box = v.width > SCREEN.width || v.height > SCREEN.height
     ? `scale=w=${SCREEN.width}:h=${SCREEN.height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos+accurate_rnd+full_chroma_int,` : '';
   return `${interlaced(v) ? 'bwdif=mode=send_frame,' : ''}${box}format=yuv420p10le`;
+}
+const HDR = ['smpte2084', 'arib-std-b67'];
+/** HDR as it looks on an ordinary screen, for comparing: normal brightness stays as it is, and what
+ *  is brighter is squeezed in above it. Comparing the HDR itself would hide what this stretches. */
+export function asSeen(v) {
+  return HDR.includes(v.color_transfer) ? `,zscale=tin=${v.color_transfer}:pin=bt2020:min=bt2020nc:rin=limited:t=linear:p=bt709:npl=203,format=gbrpf32le,tonemap=tonemap=mobius:param=0.6:desat=0:peak=4.93,zscale=t=bt709:p=bt709:m=bt709:r=limited,format=yuv420p10le` : '';
 }
 const pictureCodec = (crf) => ['-c:v', 'libsvtav1', '-preset', String(PRESET), '-crf', String(crf),
   '-svtav1-params', 'tune=0:enable-variance-boost=1', '-fps_mode:v', 'passthrough'];   // the boost is for dark, flat areas, where banding shows
@@ -174,7 +182,7 @@ export async function findQuality(attempt, originalSize, { force = false } = {})
 
 async function tryOut(info, src, options) {
   const v = info.streams.find(isPicture);
-  const filter = pictureFilter(v);
+  const filter = pictureFilter(v), seen = asSeen(v);
   const dir = mkdtempSync(join(tmpdir(), 'films-compress-'));
   const clips = Array.from({ length: CLIPS }, (_, i) => String(Math.floor(info.duration * (0.08 + (0.84 * i) / (CLIPS - 1)))));
   const clip = (at) => ['-ss', at, '-t', String(CLIP_SECONDS), '-i', src];
@@ -194,8 +202,8 @@ async function tryOut(info, src, options) {
       const out = join(dir, 'clip.mkv');
       await run(FFMPEG, ['-hide_banner', '-nostdin', '-y', '-v', 'error', ...clip(at), '-map', `0:${v.index}`, '-vf', filter, ...pictureCodec(crf), out], options);
       bytes += statSync(out).size;
-      perfect[i] ??= await score(clip(at), `[0:${v.index}]${filter},${count},split[a][b];[a][b]`);
-      const got = await score(['-i', out, ...clip(at)], `[0:v]${count}[copy];[1:${v.index}]${filter},${count}[original];[copy][original]`);
+      perfect[i] ??= await score(clip(at), `[0:${v.index}]${filter}${seen},${count},split[a][b];[a][b]`);
+      const got = await score(['-i', out, ...clip(at)], `[0:v]format=yuv420p10le${seen},${count}[copy];[1:${v.index}]${filter}${seen},${count}[original];[copy][original]`);
       scores.push(...got);
       ideal.push(...got.map((_, n) => perfect[i][n] ?? 100));
     }

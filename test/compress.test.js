@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { encodeArgs, findQuality, lost, opusRate, pictureFilter, probe, reasonToKeep, run, Stopped } from '../src/lib/server/compress.js';
+import { asSeen, encodeArgs, findQuality, lost, opusRate, pictureFilter, probe, reasonToKeep, run, selfTest, Stopped } from '../src/lib/server/compress.js';
 import { chooseFile, fileResponse } from '../src/lib/server/media.js';
 import { createCompressor } from '../src/lib/server/compressor.js';
 
@@ -95,6 +95,14 @@ test('keeps every soundtrack and subtitle', () => {
   assert.equal(opusRate({ codec_name: 'flac', channels: 1 }), 160);
 });
 
+
+test('HDR is judged as an ordinary screen shows it', async (t) => {
+  assert.equal(asSeen({ color_transfer: 'bt709' }), '');
+  assert.equal(asSeen({}), '');
+  assert.match(asSeen({ color_transfer: 'smpte2084' }), /tin=smpte2084.*tonemap/);
+  assert.match(asSeen({ color_transfer: 'arib-std-b67' }), /tin=arib-std-b67.*tonemap/);
+  try { await selfTest(); } catch (e) { if (e.code === 'ENOENT') return t.skip('needs ffmpeg'); throw e; }   // runs it for real
+});
 
 test('languages, titles and fonts come along', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'films-compress-real-'));
