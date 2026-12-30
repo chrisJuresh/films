@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- favicon.svg redrawn for a browser tab: whole pixels at 16px, without the badges and play bars. -->
+  <clipPath id="a"><rect y="4" width="15" height="24" rx="3"/></clipPath>
+  <clipPath id="b"><rect x="17" y="4" width="15" height="24" rx="3"/></clipPath>
+  <g clip-path="url(#a)">
+    <path fill="#F8C18C" d="M0 4h15v24H0z"/>
+    <circle cx="9.5" cy="11" r="4.5" fill="#F9DE81"/>
+    <path fill="#FF837D" d="M1 14h6v4l2 4H-1l2-4z"/>
+    <path fill="#D9625F" d="M1 14h2v4l-1 4h-3l2-4z"/>
+    <path fill="#BA6561" d="M0 22h15v6H0z"/>
+    <path fill="#2B2527" d="M8 10h4v14H8z"/>
+  </g>
+  <g clip-path="url(#b)">
+    <path fill="#22262F" d="M17 4h15v24H17z"/>
+    <circle cx="16" cy="5" r="9" fill="#9ABEFF"/>
+    <path fill="none" stroke="#7D8799" stroke-width="2" d="M15 11Q23 17.5 34 17.5"/>
+    <path fill="none" stroke="#fff" stroke-width="2.5" d="M15 9Q23 15.5 34 15.5"/>
+    <path fill="#C4D8FF" d="M27.5 4h3l-4 12h-2z"/>
+    <path fill="#A4AEBF" d="M25.5 18l3.5 3-6 1.5zM23.5 17l-4 2 3 2.5z"/>
+    <path fill="#fff" d="M24 15.5l3 .8-1.5 5.200L20.5 27l1.5-7z"/>
+  </g>
+</svg>
