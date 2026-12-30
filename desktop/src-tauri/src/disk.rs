@@ -70,9 +70,7 @@ mod system {
         Ok(())
     }
 
-    /// Let the file have gaps that take no space. False if this drive can't, and then
-    /// writing far into a new file first fills everything before it with zeros.
-    pub fn allow_gaps(file: &File) -> bool {
+    pub fn allow_gaps(file: &File, _: &Path) -> bool {
         control(file, FSCTL_SET_SPARSE, null(), 0).is_ok()
     }
 
@@ -114,9 +112,18 @@ mod system {
         file.write_all_at(bytes, at)
     }
 
-    /// Every file can have gaps on the drives these systems normally use.
-    pub fn allow_gaps(_: &File) -> bool {
-        true
+    /// Every file can have gaps here, if the drive knows them (exFAT doesn't). To find out,
+    /// make a small file that is nothing but a gap and see whether that takes space.
+    pub fn allow_gaps(_: &File, path: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        const SIZE: u64 = 1 << 20;
+        let test = path.with_extension("gap");
+        let used = File::create(&test).and_then(|file| {
+            file.set_len(SIZE)?;
+            Ok(file.metadata()?.blocks() * 512)
+        });
+        let _ = std::fs::remove_file(test);
+        used.is_ok_and(|used| used < SIZE / 2)
     }
 
     /// Give back the space `start..end` takes up.
@@ -170,7 +177,26 @@ mod system {
     }
 }
 
-pub use system::{allow_gaps, free, read_at, space, write_at};
+pub use system::{free, read_at, space, write_at};
+
+/// Let the file at `path` have gaps that take no space. False if this drive can't, and then
+/// writing far into a new file first fills everything before it with zeros.
+pub fn allow_gaps(file: &File, path: &Path) -> bool {
+    !is_stand_in(path) && system::allow_gaps(file, path)
+}
+
+/// Fails if the new place is on another drive.
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    if is_stand_in(to) {
+        return Err(io::ErrorKind::CrossesDevices.into());
+    }
+    std::fs::rename(from, to)
+}
+
+/// Tests use a folder with this name as if it were another drive, without gaps.
+fn is_stand_in(path: &Path) -> bool {
+    cfg!(test) && path.to_string_lossy().contains("no-gaps")
+}
 
 #[cfg(test)]
 mod tests {
@@ -183,7 +209,8 @@ mod tests {
         let before = space(&dir.path("")).unwrap();
         let path = dir.path("film");
         let file = open(&path).unwrap();
-        assert!(allow_gaps(&file));
+        assert!(allow_gaps(&file, &path));
+        assert_eq!(std::fs::read_dir(dir.path("")).unwrap().count(), 1);
         let far = 60_000_000_000;
         write_at(&file, b"end", far).unwrap();
         write_at(&file, &vec![7; 8 << 20], 0).unwrap();
@@ -217,5 +244,16 @@ mod tests {
         let mut buffer = [0; 4];
         read_at(&file, &mut buffer, 0).unwrap();
         assert_eq!(&buffer, b"film");
+    }
+
+    /// Needs a folder on an exFAT or FAT drive in FILMS_TEST_NO_GAPS_DRIVE.
+    #[test]
+    fn notices_a_drive_without_gaps() {
+        let Some(root) = std::env::var_os("FILMS_TEST_NO_GAPS_DRIVE") else {
+            return;
+        };
+        let dir = TempDir::new_in(Path::new(&root));
+        let path = dir.path("film");
+        assert!(!allow_gaps(&open(&path).unwrap(), &path));
     }
 }
