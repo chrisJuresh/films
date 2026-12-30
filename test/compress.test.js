@@ -5,8 +5,8 @@ import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { encodeArgs, findQuality, lost, opusRate, pictureFilter, reasonToKeep, Stopped } from '../src/lib/server/compress.js';
-import { chooseFile } from '../src/lib/server/media.js';
+import { encodeArgs, findQuality, lost, opusRate, pictureFilter, probe, reasonToKeep, run, Stopped } from '../src/lib/server/compress.js';
+import { chooseFile, fileResponse } from '../src/lib/server/media.js';
 import { createCompressor } from '../src/lib/server/compressor.js';
 
 const dbPath = join(mkdtempSync(join(tmpdir(), 'films-compress-test-')), 'c.db');
@@ -95,13 +95,40 @@ test('keeps every soundtrack and subtitle', () => {
   assert.equal(opusRate({ codec_name: 'flac', channels: 1 }), 160);
 });
 
+
+test('languages, titles and fonts come along', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'films-compress-real-'));
+  const src = join(dir, 'in.mkv'), out = join(dir, 'out.mkv');
+  writeFileSync(join(dir, 's.srt'), '1\n00:00:00,000 --> 00:00:01,000\nHello\n');
+  writeFileSync(join(dir, 'f.ttf'), 'not really a font');
+  try {
+    await run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=24:duration=1', '-f', 'lavfi', '-i', 'sine=duration=1', '-i', join(dir, 's.srt'),
+      '-map', '0', '-map', '1', '-map', '1', '-map', '2', '-c:v', 'mpeg4', '-c:a', 'flac', '-c:s', 'srt', '-metadata:s:a:0', 'language=fre', '-metadata:s:a:1', 'title=Commentary',
+      '-metadata:s:s:0', 'language=eng', '-attach', join(dir, 'f.ttf'), '-metadata:s:t', 'mimetype=font/ttf', src]);
+  } catch (e) { if (e.code === 'ENOENT') return t.skip('needs ffmpeg'); throw e; }
+  await run('ffmpeg', encodeArgs(await probe(src), src, out, 30));
+  const made = await probe(out);
+  assert.deepEqual(made.streams.map((s) => (s.codec_type === 'attachment' ? 'attachment' : s.codec_name)), ['av1', 'opus', 'opus', 'subrip', 'attachment']);
+  assert.deepEqual([made.streams[1].tags.language, made.streams[2].tags.title, made.streams[3].tags.language, made.streams[4].tags.filename], ['fre', 'Commentary', 'eng', 'f.ttf']);
+});
+
+test('a download that comes back for more never gets the rest of another file', async () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'films-range-')), 'a.mkv');
+  writeFileSync(path, 'abcdef');
+  const tag = fileResponse(path, null).headers.get('etag');
+  assert.equal(await fileResponse(path, 'bytes=3-', { ifRange: tag }).text(), 'def');
+  const other = fileResponse(path, 'bytes=3-', { ifRange: '"other"' });
+  assert.equal(other.status, 200);
+  assert.equal(await other.text(), 'abcdef');
+});
+
 /* ---- the queue ---- */
 const entry = (id, over = {}) => ({ id_tspdt: id, file: { path: `/m/${id}.mkv`, size: 1000, added: `2026-01-0${Math.abs(id)}`, ...over } });
 function setup(compress, extra = {}) {
   getDb().exec('DELETE FROM film_compressed; DELETE FROM manual_films');
   const dir = mkdtempSync(join(tmpdir(), 'films-compressor-'));
   const order = [];
-  const c = createCompressor({ store: compressedStore(), resolve: (p) => p, dir, reserve: 100, freeSpace: () => 1e6, log: { error() {} }, ...extra,
+  const c = createCompressor({ store: compressedStore(), resolve: (p) => p, dir, reserve: 100, freeSpace: () => 1e6, log: { error() {} }, test: async () => {}, ...extra,
     compress: async (src, out, options) => { order.push(src); return (compress || (async () => { writeFileSync(out, 'copy'); return { size: 4 }; }))(src, out, options); } });
   return { c, dir, order };
 }
@@ -197,4 +224,46 @@ test('a film added by hand keeps its copy when it joins the ranking', async () =
   assert.equal(order.length, 1);
   assert.equal(c.copyOf(7, entry(-5).file), join(dir, '-5.mkv'));
   assert.ok(existsSync(join(dir, '-5.mkv')));
+});
+
+test('a film too big for the disk waits, without being tested over and over, while smaller ones go on', async () => {
+  const { c, order } = setup(async (src, out, { room }) => { room(src === '/m/3.mkv' ? 999_950 : 10); writeFileSync(out, 'copy'); return { size: 4 }; });
+  await c.setLibrary([entry(1), entry(2), entry(3)]);
+  assert.deepEqual(order, ['/m/3.mkv', '/m/2.mkv', '/m/1.mkv']);
+  assert.match(c.overview().paused, /disk/);
+  assert.equal(c.overview().left, 1);
+});
+
+test('a broken server is not held against the films', async () => {
+  const { c, order } = setup(async () => { throw new Error('No such filter'); }, { test: async () => { throw new Error('No such filter: libvmaf'); } });
+  await c.setLibrary([entry(1), entry(2)]);
+  assert.equal(order.length, 1);
+  assert.match(c.overview().paused, /isn’t working.*libvmaf/);
+  assert.deepEqual(c.overview().failed, []);
+});
+
+test('trouble clearing an old copy away does not cost the new one', async () => {
+  const { c } = setup(null, { onDone: () => { throw new Error('EPERM'); } });
+  await c.setLibrary([entry(1)]);
+  assert.equal(c.status(1, entry(1).file).state, 'done');
+});
+
+test('a database error stops the queue, not the server', async () => {
+  let reads = 0;
+  const { c, order } = setup(null, { store: { ...compressedStore(), get: () => { if (++reads > 1) throw new Error('disk I/O error'); return null; } } });
+  await c.setLibrary([entry(1)]);                                   // the first read is setLibrary's own; the queue's fails
+  assert.deepEqual(order, []);
+  assert.ok(reads > 1);
+});
+
+test('a film that joins the ranking while it is being compressed is done once', async () => {
+  let open; const gate = new Promise((ok) => { open = ok; });
+  const { c, order } = setup(async (src, out) => { await gate; writeFileSync(out, 'copy'); return { size: 4 }; });
+  const done = c.setLibrary([entry(-5)]);
+  await new Promise((ok) => setTimeout(ok, 5));
+  c.setLibrary([{ ...entry(-5), id_tspdt: 7 }]);
+  open();
+  await done;
+  assert.equal(order.length, 1);
+  assert.equal(c.status(7, entry(-5).file).state, 'done');
 });

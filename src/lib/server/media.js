@@ -58,9 +58,11 @@ export function attachment(name) {
 }
 
 /** Serve a file with HTTP Range support (so <video> can seek). */
-export function fileResponse(path, rangeHeader, { type = path.endsWith('.mkv') ? 'video/x-matroska' : 'video/mp4', downloadName = null } = {}) {
-  const size = statSync(path).size;
-  const headers = { 'Content-Type': type, 'Accept-Ranges': 'bytes' };
+export function fileResponse(path, rangeHeader, { type = path.endsWith('.mkv') ? 'video/x-matroska' : 'video/mp4', downloadName = null, ifRange = null } = {}) {
+  const { size, mtimeMs } = statSync(path);
+  const tag = `"${size.toString(36)}-${Math.floor(mtimeMs).toString(36)}"`;
+  if (ifRange && ifRange !== tag) rangeHeader = null;   // they have part of a different file: start again
+  const headers = { 'Content-Type': type, 'Accept-Ranges': 'bytes', ETag: tag };
   if (downloadName) headers['Content-Disposition'] = attachment(downloadName);
   let start = 0, end = size - 1, status = 200;
   const m = /^bytes=(\d*)-(\d*)/.exec(rangeHeader || '');

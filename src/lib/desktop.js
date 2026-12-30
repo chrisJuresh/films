@@ -65,7 +65,14 @@ export async function chooseSaveFolder() {
 let _auth;
 const auth = () => (_auth ??= api('/api/app-auth').catch(() => { _auth = undefined; return {}; }));
 // They aren't signed in as anyone, so the link says which file this person wants.
-const sourceUrl = (id) => new URL(`/api/source/${id}${get(compressedOnly) ? '?copy=1' : ''}`, location.origin).href;
+async function sourceUrl(id) {
+  let which = '';
+  if (get(compressedOnly)) {
+    const now = await api(`/api/library/${id}`).catch(() => null);
+    which = now?.copy?.state === 'done' || now?.state === 'unreachable' ? '?copy=1' : '?copy=soon';
+  }
+  return new URL(`/api/source/${id}${which}`, location.origin).href;
+}
 
 export async function saveToPc(film) {
   const id = film.id_tspdt, title = displayTitle(film.title);
@@ -73,7 +80,7 @@ export async function saveToPc(film) {
   try {
     const { cfId, cfSecret } = await auth();
     const path = await invoke('download_to_pc', {
-      url: sourceUrl(id), id, ext: 'mkv', dest: get(saveFolder) || null, cfId, cfSecret,
+      url: await sourceUrl(id), id, ext: 'mkv', dest: get(saveFolder) || null, cfId, cfSecret,
       title: film.year ? `${title} (${film.year})` : title
     });
     setSave(id, { state: 'saved', path, error: null });
@@ -132,7 +139,7 @@ export async function playInApp(film, { player = get(hasMpv) ? 'mpv' : 'default'
   try {
     const { cfId, cfSecret } = local ? {} : await auth();
     const used = await invoke('open_in_player', {
-      url: local || sourceUrl(film.id_tspdt), title: displayTitle(film.title), prefer: player,
+      url: local || await sourceUrl(film.id_tspdt), title: displayTitle(film.title), prefer: player,
       filmId: film.id_tspdt, resume, cfId, cfSecret
     });
     toast(`Opening in ${used}…`, 'ok');

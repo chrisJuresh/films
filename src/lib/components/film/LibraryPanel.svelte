@@ -54,7 +54,7 @@
   }
   let extras = $derived([
     now.state === 'ready' && { label: 'Get a different release…', hint: 'Replaces the one in your library', icon: 'search', act: onchoose },
-    now.state === 'ready' && watch.original && copy.state !== 'done' && copy.state !== 'working' && !copy.next && !(copy.state === 'kept' && watch.browser) &&
+    now.state === 'ready' && watch.original && (['failed', 'queued'].includes(copy.state) || (copy.state === 'kept' && !watch.browser)) && !copy.next &&
       { label: copy.state === 'failed' ? 'Try compressing it again' : copy.state === 'kept' ? 'Compress it anyway' : 'Compress it next', hint: copy.state === 'kept' ? 'Lets you skip around when playing in a browser' : 'Ahead of the other films', icon: 'video', act: () => library.makeCopy() },
     ...(torrents || []).flatMap((t) => [
       { label: 'Torrent file', hint: t.name, icon: 'download', href: `${library.url}/torrents?hash=${t.hash}`, download: true },
@@ -81,8 +81,9 @@
         if (now.checked && !watchable) return { warn: true, text: 'This is downloaded, but the server can’t open the file. Check that its media folder is connected.' };
         if (isApp && !$hasMpv) return { warn: !saved, text: saved ? 'Saved on this PC. It opens in your usual video player; mpv would also remember where you stopped.' : 'Install mpv to play the original file in full quality.', link: ['Get mpv', 'https://mpv.io/installation/'] };
         const f = now.file;
-        if (smaller && !saved) return { good: true, text: list('In your library', 'compressed copy', `${fileSize(copy.size)} instead of ${fileSize(f?.size)}`) };
-        return { good: true, text: list(saved ? 'Saved on this PC' : 'In your library', qualityName(f?.quality), fileSize(f?.size)) };
+        if (saved) return { good: true, text: list('Saved on this PC', fileSize(save.size)) };
+        if (smaller) return { good: true, text: list('In your library', 'compressed copy', `${fileSize(copy.size)} instead of ${fileSize(f?.size)}`) };
+        return { good: true, text: list('In your library', qualityName(f?.quality), fileSize(f?.size)) };
       }
       default: return now.message ? { warn: true, text: now.message } : saved ? { good: true, text: 'Saved on this PC.' } : { text: 'Not in your library yet.' };
     }
@@ -134,7 +135,7 @@
       <Menu label="Where to save it" triggerClass="btn caret" items={folders} />
     </div>
   {:else if watchable && now.state === 'ready'}
-    <a class="btn" href="/api/file/{id}{$compressedOnly ? '?copy=1' : ''}" download title="Download the file to this device{now.file?.size ? ` (${fileSize(smaller ? copy.size : now.file.size)})` : ''}"><Icon name="download" size={16} /> Save a copy</a>
+    <a class="btn" href="/api/file/{id}{smaller ? '?copy=1' : $compressedOnly ? '?copy=soon' : ''}" download title="Download the file to this device{now.file?.size ? ` (${fileSize(smaller ? copy.size : now.file.size)})` : ''}"><Icon name="download" size={16} /> Save a copy</a>
   {/if}
 
   {#if now.state === 'ready' && now.checked && extras.length}<Menu label="More" icon="more" triggerClass="btn quiet square" align="right" items={extras} onopen={findTorrents} busy={!torrents} />{/if}

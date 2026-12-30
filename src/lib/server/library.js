@@ -41,6 +41,7 @@ function downloads() {
 
 export const downloadsConfigured = () => !!downloads();
 
+export const compressing = () => downloadsConfigured() && env.COMPRESS !== '0';
 let _compressor;
 export const compressor = () => (_compressor ??= createCompressor({
   store: compressedStore(), resolve: resolveSource, dir: COMPRESSED_DIR, onDone: dropOldCopy,
@@ -111,7 +112,7 @@ export function refreshLibrary(maxAgeMs = 45_000) {
   _refreshing ??= downloads().library()
     .then((films) => {
       const matched = syncFilmDownloads(films);
-      if (env.COMPRESS !== '0') compressor().setLibrary(matched.filter((f) => f.state === 'downloaded' && f.progress == null));   // not ones being replaced
+      if (compressing()) compressor().setLibrary(matched.filter((f) => f.state === 'downloaded' && f.progress == null));   // not ones being replaced
       _waiting = matched.filter((f) => f.state === 'wanted').sort((a, b) => String(b.added).localeCompare(String(a.added)));
       _refreshed = Date.now();
     })

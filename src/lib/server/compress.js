@@ -33,6 +33,17 @@ const FFMPEG = process.env.COMPRESS_FFMPEG || 'ffmpeg';
 /** Stopped on purpose: not the film's fault, so it isn't recorded against it. */
 export class Stopped extends Error {}
 
+/** Can anything be compressed here at all? Throws if not. For telling a bad film from a bad server. */
+export async function selfTest() {
+  const dir = mkdtempSync(join(tmpdir(), 'films-compress-'));
+  try {
+    const film = ['-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=24:duration=0.5'];
+    await run(FFMPEG, ['-hide_banner', '-nostdin', '-y', '-v', 'error', ...film, '-vf', 'format=yuv420p10le', ...pictureCodec(CRF.start), 'clip.mkv'], { cwd: dir });
+    await run(FFMPEG, ['-hide_banner', '-nostdin', '-v', 'error', '-i', 'clip.mkv', ...film, '-lavfi', '[1:v]format=yuv420p10le[o];[0:v][o]libvmaf', '-f', 'null', '-'], { cwd: dir });
+    await probe(join(dir, 'clip.mkv'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
 /** Run ffmpeg or ffprobe behind everything else on the machine. Resolves with { out, err }. */
 export function run(command, args, { signal, cwd, onLine } = {}) {
   return new Promise((resolve, reject) => {
@@ -128,7 +139,7 @@ export function encodeArgs(info, src, out, crf) {
     }
   }
   return ['-hide_banner', '-nostdin', '-y', '-v', 'error', ...decode, '-i', src, ...map,
-    '-vf', pictureFilter(v), ...pictureCodec(crf), ...codec, '-map_metadata:s:v:0', '-1',
+    '-vf', pictureFilter(v), ...pictureCodec(crf), ...codec,
     '-max_muxing_queue_size', '9999', '-cues_to_front', '1', '-progress', 'pipe:1', '-nostats', '-f', 'matroska', out];
 }
 
