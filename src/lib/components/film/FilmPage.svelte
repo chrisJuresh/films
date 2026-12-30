@@ -46,9 +46,19 @@
   let percent = $derived(watchedPercent(position, runtime, length));
   let resume = $derived(resumeFrom(position, runtime, length));
   let playing = $state(null);                        // { resume } while the player is open
-  async function play({ resume: from = resume } = {}) {
+  // Where the player has got to. Shown once it closes: a line about it appearing above the
+  // player would push the film down while someone watches it.
+  let reached = null;
+  function showPlace() {
+    if (!reached) return;
+    position = reached.position;
+    length = reached.duration || length;
+    reached = null;
+  }
+  async function play(options = {}) {
     if (!library.now.checked) await library.refresh();   // is it something a browser can play?
-    playing = { resume: from };
+    showPlace();
+    playing = { resume: options.resume ?? resume };
   }
   $effect(() => {
     if ($lastPlayed?.id !== film.id_tspdt) return;
@@ -158,7 +168,7 @@
     </div>
   </div>
 
-  {#if playing}{#key playing}<Player {film} resume={playing.resume} onposition={(p, d) => { position = p; if (d) length = d; }} onclose={() => (playing = null)} />{/key}{/if}
+  {#if playing}{#key playing}<Player {film} resume={playing.resume} onposition={(position, duration) => { reached = { position, duration }; if (!playing) showPlace(); }} onclose={() => { showPlace(); playing = null; }} />{/key}{/if}
   {#if choosing}<Releases {library} onclose={() => (choosing = false)} />{/if}
 
   {#if meta?.plot || meta?.overview}
