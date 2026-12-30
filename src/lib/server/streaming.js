@@ -247,6 +247,10 @@ class Session {
       }
       if (error) console.error(`Playing ${this.quality} of ${this.film.codec || 'a film'} stopped: ${error}`);
       if (this.#parts.length) this.#finish();
+      if (error && converting && this.#works && this.#making < this.#cuts.length) {      // died part of the way: use the next way from now on
+        const ways = waysFor(this.film), next = ways[ways.indexOf(this.#ways[0]) + 1];
+        if (next) remember(this.film, next);
+      }
       this.#ended = { error };
       this.#tell();
     };

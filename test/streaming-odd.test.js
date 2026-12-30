@@ -66,7 +66,7 @@ test('skipping lands on the right keyframe when frames aren’t reordered', { sk
 
 test('an mp4’s keyframes come from its index, and match what ffmpeg finds', { skip }, async () => {
   const { stdout } = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v', '-skip_frame', 'nokey', '-show_entries', 'frame=pts_time', '-of', 'csv=p=0', at('reordered.mp4')]);
-  const real = stdout.toString().trim().split(/\r?\n/).map(parseFloat), found = await mp4Keyframes(at('reordered.mp4'));
+  const real = stdout.toString().split(/\r?\n/).filter(Boolean).map(parseFloat), found = await mp4Keyframes(at('reordered.mp4'));
   assert.equal(found.length, real.length);
   for (const [i, t] of real.entries()) near(found[i], t, 0.001);
 });
