@@ -218,22 +218,20 @@ async fn save(
             }
             Stop::Fail(error) | Stop::Disk(error) => {
                 // Keep what there is to carry on from, unless it is nothing.
-                if store
-                    .find_unfinished(id)
-                    .is_some_and(|film| film.have().is_empty())
-                {
+                let left = store.find_unfinished(id).unwrap_or_default();
+                if left.is_some_and(|film| film.have().is_empty()) {
                     let _ = films.discard(store, id);
                 }
                 return Err(error);
             }
         };
         failures += 1;
-        if failures >= MAX_FAILURES {
+        if failures >= MAX_FAILURES && !source.in_doubt() {
             return Err(format!(
                 "Download kept failing — gave up after {failures} tries ({error})."
             ));
         }
-        let pause = source.backoff * 2u32.pow(failures - 1);
+        let pause = source.backoff * 2u32.pow(failures.min(5) - 1);
         if tokio::time::timeout(pause, wait_until_cancelled(&mut cancel))
             .await
             .is_ok()
@@ -387,7 +385,7 @@ mod tests {
         let first = format!("bytes=0-{}", (2 << 20) - 1);
         assert_eq!(ranges, [Some(first), Some("bytes=4-9".to_string())]);
         assert_eq!(t.store.entry(1).title.as_deref(), Some("Ran: 1985"));
-        assert_eq!(t.store.find_unfinished(1), None);
+        assert_eq!(t.store.find_unfinished(1).unwrap(), None);
         assert_eq!(t.store.find_saved(1), Some(path.clone()));
 
         // Saved already: no request at all.
@@ -445,11 +443,14 @@ mod tests {
         let gone = "HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n".to_string();
         assert!(t.save_to(dir.clone(), true, vec![gone]).await.0.is_err());
         // Nothing is known about the film yet, so it is still where it was.
-        assert_eq!(t.store.find_unfinished(1).unwrap().parts[0].path, part);
+        assert_eq!(
+            t.store.find_unfinished(1).unwrap().unwrap().parts[0].path,
+            part
+        );
         // Now the server answers, but only that once.
         let answer = vec![partial("ef", "4-9/10")];
         assert!(t.save_to(dir.clone(), true, answer).await.0.is_err());
-        let moved = t.store.find_unfinished(1).unwrap();
+        let moved = t.store.find_unfinished(1).unwrap().unwrap();
         assert_eq!(moved.parts[0].path, dir.join("Ran - 1985.mkv.saving"));
         let content = fs::read_to_string(&moved.parts[0].path).unwrap();
         assert_eq!(content, "abcdef");
@@ -468,28 +469,40 @@ mod tests {
             .await
             .0
             .is_err());
-        let unfinished = t.store.find_unfinished(1).unwrap();
+        let unfinished = t.store.find_unfinished(1).unwrap().unwrap();
         assert_eq!(unfinished.parts[0].path, part.with_extension("saving"));
         let content = fs::read_to_string(&unfinished.parts[0].path).unwrap();
         assert_eq!(content, "abcd");
     }
 
     #[tokio::test]
-    async fn starts_over_when_it_cannot_resume() {
-        for responses in [
-            vec![ok("0123456789", 10)],                     // range ignored
-            vec![not_satisfiable(3), ok("0123456789", 10)], // part longer than the film
-            vec![
-                partial("x", "0-0/10"), // wrong offset
-                ok("0123456789", 10),
-                ok("0123456789", 10),
-            ],
-            vec![partial("efghijkl", "4-11/12"), ok("0123456789", 10)], // film replaced
+    async fn starts_over_when_the_server_ignores_the_range() {
+        let t = Setup::new();
+        t.interrupted("abcd", Some(10));
+        let (outcome, _) = t.save(vec![ok("0123456789", 10)]).await;
+        assert_eq!(fs::read_to_string(outcome.unwrap()).unwrap(), "0123456789");
+    }
+
+    #[tokio::test]
+    async fn one_answer_about_another_film_does_not_cost_the_part() {
+        for wrong in [
+            partial("efgh", "4-7/8"),
+            partial("ijkl", "4-11/12"),
+            not_satisfiable(3),
+            "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\n\r\n".to_string(),
         ] {
             let t = Setup::new();
             t.interrupted("abcd", Some(10));
-            let (outcome, _) = t.save(responses).await;
-            assert_eq!(fs::read_to_string(outcome.unwrap()).unwrap(), "0123456789");
+            // The first is asked before starting, the other two along the way.
+            let answers = vec![
+                wrong.clone(),
+                partial("EF", "4-5/10"),
+                wrong,
+                partial("x", "0-0/10"), // another part than asked for
+                partial("GHIJ", "6-9/10"),
+            ];
+            let (outcome, _) = t.save(answers).await;
+            assert_eq!(fs::read_to_string(outcome.unwrap()).unwrap(), "abcdEFGHIJ");
         }
     }
 
@@ -510,7 +523,7 @@ mod tests {
         let (outcome, ranges) = t.save(vec![busy; 10]).await;
         assert!(outcome.unwrap_err().contains("503"));
         assert_eq!(ranges.len(), MAX_FAILURES as usize);
-        let unfinished = || t.store.find_unfinished(1).unwrap().have();
+        let unfinished = || t.store.find_unfinished(1).unwrap().unwrap().have();
         assert_eq!(unfinished(), vec![(0, 4)].into());
 
         let login = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 5\r\n\r\nlogin"
@@ -556,7 +569,7 @@ mod tests {
         assert_eq!(outcome.unwrap_err(), "cancelled");
         assert!(!part.exists() && !part.with_extension("saving").exists());
         assert_eq!(t.store.entry(1), Default::default());
-        assert_eq!(t.store.find_unfinished(1), None);
+        assert_eq!(t.store.find_unfinished(1).unwrap(), None);
     }
 
     #[tokio::test]

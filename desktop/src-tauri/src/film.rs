@@ -308,7 +308,7 @@ impl Film {
             for Part { path, have } in saved.parts {
                 let file = disk::open(&path)
                     .map_err(|e| Stop::Disk(format!("Couldn't open {}: {e}", path.display())))?;
-                state.gaps &= disk::allow_gaps(&file);
+                state.gaps &= disk::allow_gaps(&file, &path);
                 state.pieces.push(Piece {
                     path: Some(path),
                     file: Arc::new(file),
@@ -334,7 +334,7 @@ impl Film {
         };
         let mut state = self.lock();
         match open() {
-            Ok((most, file, path)) if most >= LEAST_SPACE && disk::allow_gaps(&file) => {
+            Ok((most, file, path)) if most >= LEAST_SPACE && disk::allow_gaps(&file, &path) => {
                 (state.limit, state.most) = (WATCHING_SPACE.min(most), most);
                 state.pieces.push(Piece {
                     path: Some(path),
@@ -361,6 +361,18 @@ impl Film {
         let mut state = self.lock();
         state.saving = Saving::No;
         state.pieces.clear();
+    }
+
+    #[cfg(test)]
+    pub fn make_read_only(&self) {
+        let mut state = self.lock();
+        let path = state.pieces[0].path.clone().unwrap();
+        state.pieces[0].file = Arc::new(File::open(path).unwrap());
+    }
+
+    #[cfg(test)]
+    pub fn is_full(&self) -> bool {
+        self.lock().full
     }
 
     #[cfg(test)]
@@ -428,6 +440,8 @@ impl Film {
         let mut state = self.lock();
         state.source = source.clone();
         state.first = first.or(state.first.take());
+        state.over = false;
+        state.over = false;
     }
 
     pub fn add_watcher(&self) {
@@ -469,7 +483,7 @@ impl Film {
                 .map_err(error)?;
             let renames = |piece: &Piece| {
                 let old = piece.path.as_ref();
-                old.is_some_and(|old| fs::rename(old, &path).is_ok())
+                old.is_some_and(|old| disk::rename(old, &path).is_ok())
             };
             // Within one drive a rename is instant. Otherwise it's copied in the background.
             if state.pieces.first().is_some_and(renames) {
@@ -479,7 +493,7 @@ impl Film {
                     let _ = fs::remove_file(&path);
                 });
                 let file = Arc::new(opened.map_err(error)?);
-                let gaps = disk::allow_gaps(&file);
+                let gaps = disk::allow_gaps(&file, &path);
                 let from_front = state.have().iter().all(|(start, _)| start == 0);
                 if !gaps && (state.watchers > 0 || !from_front) {
                     let _ = fs::remove_file(&path);
@@ -569,19 +583,27 @@ impl Film {
         }
     }
 
-    /// Stop saving, as its files are being deleted. What is here is only for whoever is
-    /// watching now.
-    pub fn forget(&self) {
+    /// Stop saving and delete what was saved. What is here is only for whoever is watching
+    /// now. If something can't be deleted, that is still an unfinished save.
+    pub fn forget(&self) -> Result<(), String> {
         let _recording = lock(&self.recording);
+        self.lock().saving = Saving::No;
+        let deleted = self.store.discard(self.id);
         let mut state = self.lock();
+        if deleted.is_err() {
+            let exists = |piece: &Piece| piece.path.as_ref().is_some_and(|path| path.is_file());
+            state.pieces.retain(exists);
+            return deleted;
+        }
+        // Only now that no record lists its files may parts of them be freed.
         state.fate = Fate::Temporary;
-        state.saving = Saving::No;
         for piece in &mut state.pieces {
             piece.path = None;
         }
         // It's here, so keep it for the viewer.
         state.limit = state.limit.max(state.have().len());
         self.work.notify_one();
+        Ok(())
     }
 
     /// Delete the file of a film that was only watched.
@@ -614,6 +636,9 @@ impl Film {
     fn finish(&self) -> Result<PathBuf, Stop> {
         let _recording = lock(&self.recording);
         let state = self.lock();
+        if state.fate != Fate::Unfinished {
+            return Err(Stop::Fail("it was deleted meanwhile".into()));
+        }
         let from = state.pieces[0].path.clone().unwrap_or_default();
         let file = state.pieces[0].file.clone();
         let title = state.title.clone();
@@ -727,7 +752,10 @@ impl Film {
                         // While someone is watching there is always reason to try again.
                         if fatal {
                             state.stop_saving(Stop::Fail(e));
-                        } else if failures >= MAX_FAILURES && state.watchers == 0 {
+                        } else if failures >= MAX_FAILURES
+                            && state.watchers == 0
+                            && !state.source.in_doubt()
+                        {
                             state.stop_saving(Stop::Fail(format!(
                                 "Download kept failing — gave up after {failures} tries ({e})."
                             )));
@@ -773,6 +801,9 @@ impl Film {
         if state.over || state.straight || state.pieces.is_empty() || !state.wanted() {
             return None;
         }
+        if !state.gaps && state.pieces.len() > 1 {
+            return None; // what comes before it is still being copied
+        }
         let first = state.first.take();
         let range = if let Some(answer) = &first {
             Some((answer.start, answer.end))
@@ -792,6 +823,9 @@ impl Film {
             let room = state.fate != Fate::Temporary
                 || have.len() + coming + size <= state.limit
                 || state.make_room(&have, &places, coming + size);
+            if state.straight {
+                self.changed.send_replace(()); // readers must get it from the site now
+            }
             let ahead = if saving { u64::MAX } else { state.ahead() };
             // Someone who is waiting gets what they need, room or not.
             let range = next(&taken, self.total, &places, ahead, saving, size);
@@ -847,7 +881,7 @@ impl Film {
         }
         let speed = state.speed.reliable().filter(|_| length > 0.0);
         let Some(speed) = speed else {
-            return Some(pace::message(None)).filter(|_| !state.full);
+            return (!state.full).then(|| pace::message(None));
         };
         let even = Profile::even(length, self.total);
         let (profile, speed) = match profile {
@@ -931,8 +965,10 @@ impl Claimed {
             Some(answer) => answer,
             None => source.get(self.start, self.end).await?,
         };
-        if !answer.same_file(Some(film.total), film.tag.as_deref()) || answer.start != self.start {
-            return Err(Stop::Changed);
+        source.check(&answer, film.total, film.tag.as_deref())?;
+        if answer.start != self.start {
+            let error = "the server sent another part than we asked for";
+            return Err(Stop::Retry(error.into()));
         }
         let mut at = self.start;
         while let Some(chunk) = answer.chunk().await? {

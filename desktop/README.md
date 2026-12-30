@@ -38,7 +38,10 @@ fetches each part of the film once, for watching and saving alike.
   if it takes that to play through. It is deleted when mpv closes, or when the app next opens.
 - An unfinished save is a `.saving` file, which can have gaps. The `.part` files of version 0.3 have
   none, and carry on as `.saving` files.
-- If the window is closed while mpv plays, the app stays out of sight until mpv closes.
+- If the site sends another file than the one a save is of, that may be for a moment, so the save only
+  starts over once the site has sent the same other file for a minute.
+- If the window is closed while mpv plays, the app stays out of sight until mpv closes. Opening the
+  app again brings the window back: there is only ever one copy.
 - If any of this fails, mpv plays from the site, as in version 0.3. The film is then downloaded twice
   if it is also being saved. That is always so on a drive that can't hold files with gaps (exFAT).
 
@@ -51,14 +54,15 @@ You need [Rust](https://rustup.rs), Node, and Tauri's
 cd desktop
 npm install
 npm run tauri icon ../static/favicon.svg   # once; the icons aren't in git
-npm run dev                                # run it
+npm run dev                                # run it, with the installed app closed
 npm run build -- --no-sign                 # make an installer
 cd src-tauri && cargo test
 ```
 
 `cargo test real_mpv -- --ignored --nocapture` plays a film in a real mpv from a slow test server.
 Set `FILMS_TEST_MPV` to the mpv program and `FILMS_TEST_FILM` to a film of about 100 s and 1 MB/s. With
-`FILMS_TEST_OTHER_DRIVE` set to a folder on another drive, `cargo test` also moves films between drives.
+`FILMS_TEST_OTHER_DRIVE` set to a folder on another drive, `cargo test` also moves films between drives,
+and with `FILMS_TEST_NO_GAPS_DRIVE` set to one on an exFAT drive, it checks that the app notices.
 
 Windows uses `src-tauri/windows.ico` instead, which is in git. Up to 40 px it holds the simpler drawing in
 `windows-small.svg`, drawn again for each size so its edges fall on whole pixels, and from 48 px the
@@ -74,7 +78,6 @@ it downloads the installer, checks its signature, installs it and starts again.
 
 - If anything goes wrong the app just opens, and tries that version again a day later. Meanwhile the
   site shows an "Update the app" link.
-- It doesn't update while another copy of the app is open, as that could be saving a film.
 - On Linux only the AppImage updates itself. The `.deb` and `.rpm` have to be installed by hand.
 - Updates are signed with a private key that is not in this repo. GitHub has it as the secrets
   `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; the matching public key is in

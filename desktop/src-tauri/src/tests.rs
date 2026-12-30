@@ -112,6 +112,14 @@ impl Site {
         let total = film.len();
         let start: usize = start.parse().ok()?;
         let end = end.parse::<usize>().map_or(total, |end| total.min(end + 1));
+        if start >= total {
+            let head = format!(
+                "HTTP/1.1 416 Range Not Satisfiable\r\nETag: \"{total}-{}\"\r\n\
+                 Content-Range: bytes */{total}\r\nContent-Length: 0\r\n\r\n",
+                film[0]
+            );
+            return socket.write_all(head.as_bytes()).ok();
+        }
         let head = format!(
             "HTTP/1.1 206 Partial Content\r\nContent-Type: video/x-matroska\r\n\
              ETag: \"{total}-{}\"\r\nContent-Range: bytes {start}-{}/{total}\r\n\

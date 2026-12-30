@@ -1,6 +1,7 @@
 //! Fetching parts of a film from the site.
 
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use reqwest::header::{
     HeaderMap, HeaderName, HeaderValue, CONTENT_RANGE, CONTENT_TYPE, COOKIE, ETAG, RANGE,
@@ -8,7 +9,7 @@ use reqwest::header::{
 use reqwest::{Client, Response, StatusCode};
 use tauri::WebviewWindow;
 
-use crate::player;
+use crate::{lock, player};
 
 pub const LOGIN_NEEDED: &str =
     "Cloudflare Access blocked the app — no login session. Set up a CF Access service token.";
@@ -21,7 +22,7 @@ pub enum Stop {
     Fail(String),
     /// The problem is on this PC.
     Disk(String),
-    /// The server has another file now, so what we have of the film is no use.
+    /// The server has had another file for a while, so what we have of the film is no use.
     Changed,
 }
 
@@ -30,6 +31,17 @@ pub struct Source {
     pub url: String,
     /// Pause after the first failure; doubles each time.
     pub backoff: Duration,
+    /// How long the server must keep sending another file before we believe it.
+    pub patience: Duration,
+    other: Mutex<Option<Other>>,
+}
+
+/// Another file than the one we have some of, which the server sends now.
+struct Other {
+    total: u64,
+    tag: Option<String>,
+    since: Instant,
+    times: u32,
 }
 
 /// The start of a response: which bytes follow, and of what.
@@ -76,12 +88,52 @@ impl Source {
             client,
             url,
             backoff: Duration::from_secs(1),
+            patience: Duration::from_secs(60),
+            other: Mutex::default(),
         })
+    }
+
+    /// Is this the file we have some of? If not, that may only be for a moment, and what we
+    /// have can be many hours of downloading. So it counts as trouble, to try again after,
+    /// until the server has sent the same other file for a while and nothing else.
+    pub fn check(&self, answer: &Answer, total: u64, tag: Option<&str>) -> Result<(), Stop> {
+        let mut other = lock(&self.other);
+        if answer.same_file(Some(total), tag) {
+            *other = None;
+            return Ok(());
+        }
+        let seen = other
+            .take()
+            .filter(|other| other.total == answer.total && other.tag == answer.tag);
+        let seen = other.insert(seen.unwrap_or_else(|| Other {
+            total: answer.total,
+            tag: answer.tag.clone(),
+            since: Instant::now(),
+            times: 0,
+        }));
+        seen.times += 1;
+        if seen.times >= 4 && seen.since.elapsed() >= self.patience {
+            return Err(Stop::Changed);
+        }
+        Err(Stop::Retry("the server sent a different file".into()))
+    }
+
+    /// Is the server sending another file, but not for long enough to be sure?
+    pub fn in_doubt(&self) -> bool {
+        lock(&self.other).is_some()
     }
 
     /// Ask for bytes `start..end`. A server that can't send parts sends the whole file,
     /// so check where the answer starts and ends.
     pub async fn get(&self, start: u64, end: u64) -> Result<Answer, Stop> {
+        let answer = self.ask(start, end).await;
+        if answer.is_err() {
+            *lock(&self.other) = None;
+        }
+        answer
+    }
+
+    async fn ask(&self, start: u64, end: u64) -> Result<Answer, Stop> {
         let range = format!("bytes={start}-{}", end.max(start + 1) - 1);
         let request = self.client.get(&self.url).header(RANGE, range);
         let response = request.send().await.map_err(retry)?;
@@ -94,7 +146,8 @@ impl Source {
         let kind = kind.to_string();
         if status == StatusCode::RANGE_NOT_SATISFIABLE {
             // Nothing past the end: fine if that is where we asked from.
-            let total = range.and_then(|r| r.total).ok_or(Stop::Changed)?;
+            let total = range.and_then(|r| r.total);
+            let total = total.ok_or_else(|| Stop::Retry(format!("HTTP {status}")))?;
             return Ok(Answer {
                 start: total,
                 end: total,
@@ -203,5 +256,47 @@ mod tests {
         ] {
             assert_eq!(parse_content_range(bad), None, "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn believes_another_file_only_after_a_while() {
+        let mut source = Source::new("http://127.0.0.1:1/film".into(), HeaderMap::new()).unwrap();
+        source.patience = Duration::from_millis(100);
+        let answer = |total: u64, tag: &str| Answer {
+            start: 0,
+            end: total,
+            total,
+            tag: Some(tag.into()),
+            kind: String::new(),
+            body: None,
+        };
+        let check = |total, tag| source.check(&answer(total, tag), 10, Some("a"));
+        let retry = |result| matches!(result, Err(Stop::Retry(_)));
+        let wait = || std::thread::sleep(Duration::from_millis(150));
+        let nearly = || {
+            assert!(retry(check(9, "b")) && retry(check(9, "b")) && retry(check(9, "b")));
+            wait();
+        };
+
+        // Long enough, but only seen twice.
+        assert!(retry(check(9, "b")));
+        wait();
+        assert!(retry(check(9, "b")));
+        assert_eq!(check(10, "a"), Ok(()));
+        assert!(!source.in_doubt());
+
+        // The right file, yet another one, or an error in between: start counting again.
+        nearly();
+        assert_eq!(check(10, "a"), Ok(()));
+        assert!(retry(check(9, "b")));
+        nearly();
+        assert!(retry(check(8, "b")) && retry(check(9, "c")));
+        nearly();
+        assert!(source.get(0, 1).await.is_err());
+        assert!(!source.in_doubt());
+
+        nearly();
+        assert_eq!(check(9, "b"), Err(Stop::Changed));
+        assert!(source.in_doubt());
     }
 }
