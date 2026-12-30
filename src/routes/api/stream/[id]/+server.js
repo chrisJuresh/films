@@ -18,7 +18,6 @@ export async function GET({ params, url, request, locals }) {
   const file = await filmNamed(film, name);
   return json({
     file: name, direct: directType(file),
-    picture: file.cuts ? { type: `video/mp4; codecs="${file.codec}"`, width: file.width, height: file.height, bitrate: file.bitrate, framerate: file.fps } : null,
-    problem: file.dolbyOnly ? 'This film’s picture is only in Dolby Vision, which browsers can’t show properly.' : null
+    picture: file.cuts ? { type: `video/mp4; codecs="${file.codec}"`, width: file.width, height: file.height, bitrate: file.bitrate, framerate: file.fps } : null
   });
 }

@@ -23,8 +23,7 @@
   async function start() {
     const library = import('hls.js/light');               // likely needed, so fetch it at the same time
     library.catch(() => {});
-    const { file, direct, picture, problem: why } = await api(base);
-    if (why) throw new Error(why);
+    const { file, direct, picture } = await api(base);
     const original = !!picture && (await canShow(picture));
     if (closed) return;
     const streamed = async (untouched) => stream((await library).default, file, untouched);

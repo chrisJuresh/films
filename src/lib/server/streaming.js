@@ -12,15 +12,18 @@
 // viewer, and nothing is ever written to disk.
 import { spawn } from 'node:child_process';
 import { stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { matroskaKeyframes } from './matroska.js';
 import { mp4Keyframes } from './mp4.js';
 import { fragmentReader } from './fragments.js';
 import { VAAPI_DEVICE } from './media.js';
 import { hdrTable } from './hdr.js';
 
-const SEGMENT_SECONDS = 4;
+const SEGMENT_SECONDS = 4;                                // or a little more, for the untouched picture
+const CONVERTED_SECONDS = 2;                              // converting takes a while, so make the first piece short
 const MAX_GAP = 20;                                       // keyframes further apart than this make skipping slow
-const AHEAD = 3, AHEAD_BYTES = 96e6;                      // how far to work ahead of the viewer
+const AHEAD_SECONDS = 12, AHEAD_BYTES = 96e6;                      // how far to work ahead of the viewer
 const MAX_SESSIONS = 6, IDLE_MS = 60_000;
 const SHIFT = 10;                                         // keeps every time positive; players only look at differences
 
@@ -59,13 +62,21 @@ export function cutAt(keyframes, duration) {
   }
   return duration - keyframes.at(-1) > MAX_GAP ? null : starts;
 }
-const cutEvenly = (duration) => Array.from({ length: Math.max(1, Math.ceil((duration - 1.5) / SEGMENT_SECONDS)) }, (_, i) => i * SEGMENT_SECONDS);
+const cutEvenly = (duration) => Array.from({ length: Math.max(1, Math.ceil((duration - 1.5) / CONVERTED_SECONDS)) }, (_, i) => i * CONVERTED_SECONDS);
 
 async function keyframesOf(path) {
   if (/\.(mkv|webm)$/i.test(path)) return matroskaKeyframes(path);
   return /\.(mp4|m4v|mov)$/i.test(path) ? mp4Keyframes(path) : null;
 }
 
+/** Some films go on for minutes after their last picture, with only sound. This is when that last one
+ *  is, or null if there are many more pictures, and the index just doesn't mention them. */
+async function lastPicture(path, video, keyframe) {
+  const list = await run('ffprobe', ['-v', 'error', '-select_streams', String(video), '-read_intervals', `${keyframe}%+#600`,
+    '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', path], 15_000);
+  const times = list.split('\n').map(parseFloat).filter((t) => t >= 0);
+  return times.length && times.length < 600 ? times.reduce((a, b) => Math.max(a, b)) : null;
+}
 /** When the picture ends, which can be well before the sound does. */
 function pictureEnd(v, duration, keyframes) {
   const [, h, m, s] = /^(\d+):(\d+):([\d.]+)/.exec(v.tags?.DURATION || v.tags?.['DURATION-eng'] || '') || [];
@@ -91,7 +102,9 @@ async function inspect(path, size) {
   const interlaced = /^(tt|bb|tb|bt)$/.test(v.field_order || '');     // browsers would show it with combed edges
   const codec = dolbyOnly || interlaced ? null : codecName(v);
   const keyframes = codec ? await keyframesOf(path).catch(() => null) : null;
-  const end = pictureEnd(v, duration, keyframes), cuts = codec ? cutAt(keyframes, end) : null;
+  let end = pictureEnd(v, duration, keyframes);
+  if (keyframes && end - keyframes.at(-1) > MAX_GAP) end = (await lastPicture(path, v.index, keyframes.at(-1)).catch(() => null)) ?? end;
+  const cuts = codec ? cutAt(keyframes, end) : null;
   const [n, d] = String(v.avg_frame_rate || '').split('/').map(Number);
   return {
     path, duration: end, dolbyOnly, interlaced, rate: steadyRate(v, interlaced), reorders: v.has_b_frames > 0, tag: v.codec_tag_string, height: v.height, width: v.width, codec, audio: a?.codec_name || null, video: v.index, sound: a?.index ?? null,
@@ -164,10 +177,8 @@ export function playlist(film, quality, query = '') {
 // that works for a film is remembered, and an hour later all are tried again.
 const WAY_MS = 3600_000;
 const _way = new Map();                                   // path -> { way, since }
-const waysFor = (film) => [
-  film.hdr !== 'HLG' && 'chip',                            // chips only adapt the PQ kind of HDR
-  film.hdr && 'chip-hdr-by-processor', 'chip-encode', 'processor'
-].filter(Boolean);
+const waysFor = (film) => (film.dolbyOnly ? ['chip']        // nothing else here understands its colours
+  : ['chip', film.hdr && 'chip-hdr-by-processor', 'chip-encode', 'processor'].filter(Boolean));
 function remember(film, way) {
   if (_way.get(film.path)?.way === way) return;
   _way.set(film.path, { way, since: Date.now() });
@@ -185,7 +196,8 @@ export function ffmpegArgs(film, quality, start, way) {
   } else {
     input.push('-ss', String(start));
     if (!/\.(mkv|webm)$/i.test(film.path)) input.push('-start_at_zero');      // recordings often start at some other time
-    if (way !== 'processor') input.push('-init_hw_device', `vaapi=gpu:${VAAPI_DEVICE}`, '-filter_hw_device', 'gpu');
+    const adapt = way === 'chip' && (film.hdr || film.dolbyOnly);
+    if (way !== 'processor') input.push('-init_hw_device', `vaapi=gpu:${VAAPI_DEVICE}`, ...(adapt ? ['-init_hw_device', 'vulkan=vk@gpu'] : []), '-filter_hw_device', adapt ? 'vk' : 'gpu');
     if (way === 'chip' || way === 'chip-hdr-by-processor') input.push('-hwaccel', 'vaapi', '-hwaccel_device', 'gpu', '-hwaccel_output_format', 'vaapi');
     const table = film.hdr && way !== 'chip' ? hdrTable(film.hdr).replace(/\\/g, '/').replace(/:/g, '\\\\:') : '';
     const sdr = table && `scale=in_color_matrix=bt2020:in_range=tv,format=gbrp10,lut3d=file=${table}:interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709,`;
@@ -194,7 +206,9 @@ export function ffmpegArgs(film, quality, start, way) {
     const resized = `${film.interlaced ? 'bwdif=mode=send_frame:deint=interlaced,' : ''}scale=${size}`;
     const onChip = `format=nv12|p010|vaapi,hwupload,${film.interlaced ? 'deinterlace_vaapi=auto=1,' : ''}scale_vaapi=${size}`;
     const filter = {
-      chip: film.hdr ? `${onChip}:format=p010,tonemap_vaapi=format=nv12:t=bt709:m=bt709:p=bt709` : `${onChip}:format=nv12`,
+      // HDR goes through libplacebo, which is what mpv uses. (The chip's own tonemap_vaapi is far too dark.)
+      chip: adapt ? `scale_vaapi=${size}:format=p010,hwmap=derive_device=vulkan,libplacebo=tonemapping=bt.2390:peak_detect=0:deband=0:upscaler=bilinear:downscaler=bilinear`
+        + ':colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=nv12,hwdownload,format=nv12,hwupload=derive_device=vaapi' : `${onChip}:format=nv12`,
       'chip-hdr-by-processor': `${onChip}:format=p010,hwdownload,format=p010,${sdr}format=nv12,hwupload`,
       'chip-encode': `${resized},${sdr}format=nv12,hwupload`,
       processor: `${resized},${sdr}format=yuv420p`
@@ -202,8 +216,8 @@ export function ffmpegArgs(film, quality, start, way) {
     const most = limitFor(Math.min(quality, film.height));
     picture.push('-vf', steady + filter, ...(way === 'processor' ? ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21'] : ['-c:v', 'h264_vaapi', '-b:v', String(most * 0.7)]),
       '-maxrate', String(most), '-bufsize', String(most * 2),
-      ...(film.hdr ? ['-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709'] : []),
-      '-profile:v', 'high', '-g', '600', '-force_key_frames', `expr:gte(t,n_forced*${SEGMENT_SECONDS})`);
+      ...(film.hdr || film.dolbyOnly ? ['-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709'] : []),
+      '-profile:v', 'high', '-g', '600', '-force_key_frames', `expr:gte(t,n_forced*${CONVERTED_SECONDS})`);
   }
   return ['-hide_banner', '-nostdin', '-v', 'error', ...input, '-copyts', '-i', film.path,
     '-map', `0:${film.video}`, ...(film.sound === null ? [] : ['-map', `0:${film.sound}`]), '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
@@ -228,11 +242,12 @@ class Session {
   get failed() { return !!this.#ended?.error; }
   get position() { return this.#cuts[this.#wanted]; }
   /** Is this segment here already, or about to be? Otherwise it's quicker to start again from it. */
-  covers(n) { return this.#ready.has(n) || (n >= this.#making && n <= Math.max(this.#making, this.#wanted) + AHEAD); }
+  covers(n) { return this.#ready.has(n) || (n >= this.#making && n <= Math.max(this.#making, this.#wanted) + this.#ahead); }
+  get #ahead() { return AHEAD_SECONDS / (this.quality === 'original' ? SEGMENT_SECONDS : CONVERTED_SECONDS); }
 
   #start() {
     const converting = this.quality !== 'original';
-    const proc = this.#proc = spawn('ffmpeg', ffmpegArgs(this.film, this.quality, this.#cuts[this.#first], this.#ways[0]), { stdio: ['ignore', 'pipe', 'pipe'] });
+    const proc = this.#proc = spawn('ffmpeg', ffmpegArgs(this.film, this.quality, this.#cuts[this.#first], this.#ways[0]), { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, MESA_SHADER_CACHE_DIR: join(tmpdir(), 'films-shaders') } });
     let said = '';
     const read = fragmentReader({
       onheader: (bytes) => { this.header = bytes; this.#tell(); },
@@ -285,7 +300,7 @@ class Session {
   #pace() {
     let ahead = 0, bytes = 0;
     for (const [n, segment] of this.#ready) if (n > this.#wanted) { ahead++; bytes += segment.length; }
-    if (ahead >= AHEAD || (ahead && bytes >= AHEAD_BYTES)) this.#proc.stdout.pause(); else this.#proc.stdout.resume();
+    if (ahead >= this.#ahead || (ahead && bytes >= AHEAD_BYTES)) this.#proc.stdout.pause(); else this.#proc.stdout.resume();
   }
   #tell() { for (const look of [...this.#waiting]) look(); }
   #until(have) {

@@ -87,10 +87,10 @@ test('a film no browser can show is converted, here without a graphics chip', { 
   assert.deepEqual(qualities(film).map((q) => q.name), ['1080']);             // it's tiny: nothing smaller to offer
   assert.match(masterPlaylist(film), /RESOLUTION=320x240,CODECS="avc1\.640028,mp4a\.40\.2"/);
   const header = await headerFor('player-3', film, '1080', 21);
-  for (const n of [5, 6, 1]) {
+  for (const n of [10, 11, 1]) {
     const { video } = times(header, await segmentFor('player-3', film, '1080', n));
-    near(video[0], n * 4);
-    near(video[1], n * 4 + 4 - 1 / 24);
+    near(video[0], n * 2);
+    near(video[1], n * 2 + 2 - 1 / 24);
   }
   stopPlaying('player-3');
 });
@@ -107,6 +107,6 @@ test('a player can ask for another quality while the first is still coming', { s
   const [segment, header] = await Promise.all([segmentFor('player-1', film, 'original', 4), headerFor('player-1', film, '720')]);
   assert.ok(segment.length && header.length);
   const { video } = times(header, await segmentFor('player-1', film, '720', 5));
-  near(video[0], 20);
+  near(video[0], 10);
   stopPlaying('player-1');
 });
