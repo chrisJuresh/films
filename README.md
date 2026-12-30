@@ -128,7 +128,7 @@ CI/CD: every push to `main` that touches the app builds `deploy/Dockerfile` and 
 
 ## Desktop app
 
-A thin Tauri v2 wrapper around the site that adds native playback and offline copies — see [`desktop/README.md`](desktop/README.md). Installers for Windows (`.exe`/`.msi`), macOS (`.dmg`) and Linux (`.AppImage`/`.deb`/`.rpm`) are built by CI on a three-OS matrix and published on [GitHub Releases](https://github.com/chrisJuresh/films/releases/latest); the app checks for updates itself.
+A thin Tauri v2 wrapper around the site that adds native playback and offline copies — see [`desktop/README.md`](desktop/README.md). Installers for Windows (`.exe`/`.msi`), macOS (`.dmg`) and Linux (`.AppImage`/`.deb`/`.rpm`) are built by CI on a three-OS matrix and published on [GitHub Releases](https://github.com/chrisJuresh/films/releases/latest); the app updates itself when it opens.
 
 
 ## Status & limitations
