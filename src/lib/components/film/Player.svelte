@@ -23,7 +23,7 @@
     start().catch((e) => { problem = e.message; });
     const leave = () => { remember(); stopStreaming(); };
     addEventListener('pagehide', leave);
-    return () => { closed = true; removeEventListener('pagehide', leave); leave(); release(); hls?.destroy(); };
+    return () => { closed = true; clearTimeout(leaving); removeEventListener('pagehide', leave); leave(); release(); hls?.destroy(); };
   });
 
   async function start() {
@@ -44,6 +44,7 @@
    *  speed to spare; otherwise it comes in pieces, to know how far ahead they are. */
   async function play(Hls) {
     if (closed) return;
+    known = null; stalls = 0;
     version = pickVersion(about.versions, wanted, { screen: screenSize(screen, devicePixelRatio), speed: speed(), profile: about.profile, bitrate: about.bitrate, from: startAt });
     const asItIs = version.name === 'original' || (wanted === 'screen' && about.versions[0].name !== 'original');
     if (asItIs && about.direct && video.canPlayType(about.direct) && about.bitrate * 2 < speed()) video.src = `${base}?file=${about.file}`;
@@ -111,21 +112,31 @@
 
   /* ---- getting far enough ahead ----
      The film is held at speed 0, so to the controls it is playing, and pausing still works. */
-  let timer = null, rate = 1, stalls = 0, pieces = [];
-  const ahead = () => {
-    const { buffered, currentTime } = video;
-    for (let i = 0; i < buffered.length; i++) if (currentTime >= buffered.start(i) - 0.3 && currentTime < buffered.end(i)) return buffered.end(i) - currentTime;
-    return 0;
-  };
-  /** How many seconds of film arrive each second, once two pieces have. */
-  const pace = () => (pieces.length > 1 ? pieces.slice(1).reduce((sum, p) => sum + p.seconds, 0) / ((pieces.at(-1).at - pieces[0].at) / 1000 || 1) : null);
+  let timer = null, rate = 1, stalls = 0, pieces = [], known = null;
+  const parts = () => Array.from(video.buffered, (_, i) => [video.buffered.start(i), video.buffered.end(i)]);
+  const GAP = 0.4;                                     // parts can start a moment late, or miss a little sound where they meet
+  const ahead = () => parts().reduce((to, [start, end]) => (start <= to + GAP && end > to ? end : to), video.currentTime) - video.currentTime;
+  const room = () => secondsHeld({ version, profile: about.profile, bitrate: about.bitrate, from: startAt || video.currentTime });
+  /** If the film stands just before a part that is here, step to it. (hls.js won't at speed 0.) */
+  function stepOver() {
+    const { currentTime } = video, all = parts();
+    const next = !all.some(([start, end]) => start <= currentTime && end > currentTime + 0.05) && all.find(([start]) => start > currentTime && start < currentTime + GAP);
+    if (next) video.currentTime = next[0] + 0.001;
+    return !!next;
+  }
+  /** How many seconds of film arrive each second, once four pieces have. Before that, what it was last time. */
+  function pace() {
+    if (pieces.length > 3) known = pieces.slice(1).reduce((sum, p) => sum + p.seconds, 0) / ((pieces.at(-1).at - pieces[0].at) / 1000 || 1);
+    return known;
+  }
   function hold() {
     if (!hls || timer || !video) return;
     rate = video.playbackRate || 1;
     pieces = [];
     const since = Date.now();
     const look = () => {
-      const from = video.currentTime, left = (video.duration || Infinity) - from, now = ahead(), most = secondsHeld(version.bitrate) * 0.85;
+      if (stepOver()) return;
+      const from = video.currentTime, left = (video.duration || Infinity) - from, now = ahead(), most = room() * 0.85;
       const { seconds: need, last } = aheadNeeded({ version, profile: about.profile, bitrate: about.bitrate, from, speed: speed(), rate, pace: pace(), stalls });
       if (!video.seeking && now > 0 && now >= Math.min(need, most, left - 1)) return release();
       video.playbackRate = 0;
@@ -136,7 +147,7 @@
     timer = setInterval(look, 200);
     look();
   }
-  const duration = (s) => (s > 90 ? `${Math.round(s / 60)} minutes` : `${s > 15 ? Math.ceil(s / 5) * 5 : Math.max(1, Math.ceil(s))} s`);
+  const duration = (s) => (s > 90 ? `${Math.round(s / 60)}\u00a0minutes` : `${s > 15 ? Math.ceil(s / 5) * 5 : Math.max(1, Math.ceil(s))}\u00a0s`);
   function release() {
     clearInterval(timer);
     if (timer && video) video.playbackRate = rate;
@@ -148,9 +159,9 @@
     const url = `${base}/film.m3u8?file=${about.file}&player=${player}&at=${Math.floor(startAt)}&quality=${version.name}`;
     stopStreaming = () => { fetch(url, { method: 'DELETE', keepalive: true }).catch(() => {}); };
     if (!Hls.isSupported()) { video.src = url; return; }     // iPhones play HLS by themselves
-    const most = secondsHeld(version.bitrate);
+    const most = room();
     hls = new Hls({
-      startPosition: startAt || -1, maxBufferLength: most, maxMaxBufferLength: most, backBufferLength: Math.min(60, most / 4),
+      startPosition: startAt || -1, maxBufferLength: most, maxMaxBufferLength: most, backBufferLength: Math.min(60, 32e7 / version.bitrate),
       fragLoadPolicy: { default: { maxTimeToFirstByteMs: 30_000, maxLoadTimeMs: 120_000,
         timeoutRetry: { maxNumRetry: 2, retryDelayMs: 0, maxRetryDelayMs: 0 }, errorRetry: { maxNumRetry: 3, retryDelayMs: 1000, maxRetryDelayMs: 4000 } } }
     });
@@ -159,6 +170,7 @@
     hls.on(Hls.Events.FRAG_LOADED, (_, { frag: { sn, duration, stats: { loading, loaded } } }) => {
       waited = 0;
       if (sn === 'initSegment') return;
+      hls.config.maxBufferLength = hls.config.maxMaxBufferLength = room();      // busy scenes take more of it
       timed(loaded, loading.end - loading.first);          // how fast it came, not how long it took to make
       pieces.push({ at: performance.now(), seconds: duration });
     });
@@ -184,8 +196,12 @@
     pieces = [];
     hold();
   }
-  /** It ran dry after all, so get further ahead this time. */
-  function onStalled() { if (hls && !timer && !video.seeking && video.currentTime > 0) { stalls++; hold(); } }
+  function onStalled() {
+    if (!hls || timer || video.seeking || !(video.currentTime > 0)) return;
+    if (stepOver()) return;
+    stalls++;                                          // it ran dry after all, so get further ahead this time
+    hold();
+  }
 
   function onReady() {
     if (startAt && Math.abs(video.currentTime - startAt) > 1) video.currentTime = startAt;
@@ -202,8 +218,17 @@
       ...(original ? [pick('original', versionLabel(first), `${Math.round(first.bitrate / 1e6) || 1} Mb/s`)] : []),
       ...(original ? rest.filter((v) => v.width < first.width) : about.versions).map((v) => pick(v.name, versionLabel(v), `About ${Math.round(v.bitrate / 1e6)} Mb/s`))];
   });
-  /** What to offer if this version can't get here in time: the best one that can. */
-  let easier = $derived(waiting?.tooSlow && pickVersion(about.versions, 'screen', { screen: screenSize(screen, devicePixelRatio), speed: speed(), profile: about.profile, bitrate: about.bitrate }));
+  /** What to offer if this version can't get here in time: the best that can, or if the server can't
+   *  convert it fast enough, the next one down. */
+  let easier = $derived(waiting?.tooSlow && (version.name !== 'original' ? about.versions[about.versions.indexOf(version) + 1] : pickVersion(about.versions, 'screen', { screen: screenSize(screen, devicePixelRatio), speed: speed(), profile: about.profile, bitrate: about.bitrate })));
+
+  /* The buttons over the film come and go with the browser's own controls. */
+  let near = $state(true), leaving;
+  function stir() {
+    near = true;
+    clearTimeout(leaving);
+    leaving = setTimeout(() => { near = !video || video.paused || !!waiting; if (near) stir(); }, 3000);
+  }
 
   function remember() {
     if (!video || video.ended || !(video.currentTime > 5) || Math.abs(video.currentTime - saved) < 1) return;
@@ -221,11 +246,12 @@
 </script>
 
 <section class="player" use:panel={{ onclose, block: 'center', focus: 'video' }} aria-label="Player">
-  <div class="frame">
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="frame" onpointermove={stir} onpointerdown={stir} onfocusin={stir}>
     <!-- svelte-ignore a11y_media_has_caption -->
-    <video bind:this={video} controls playsinline onloadedmetadata={onReady} ontimeupdate={onTime} onseeking={onSeeking} onwaiting={onStalled} onpause={remember} onended={onEnded}
+    <video bind:this={video} controls playsinline onloadedmetadata={onReady} ontimeupdate={onTime} onseeking={onSeeking} onwaiting={onStalled} onplaying={stir} onpause={() => { remember(); stir(); }} onended={onEnded}
            onerror={() => { if (!hls && video?.error) failed(); }}></video>
-    <div class="over">
+    <div class="over" class:away={!near}>
       {#if version && !problem}<Menu label="Picture quality" text={versionLabel(version)} icon="video" triggerClass="btn small dark" align="right" items={choices} />{/if}
       <button class="icon-btn dark" onclick={onclose} aria-label="Close player" title="Close player (Esc)"><Icon name="x" size={16} /></button>
     </div>
@@ -233,11 +259,11 @@
       <div class="wait" role="status">
         {#if !waiting.tooSlow}
           <span>Getting far enough ahead to play without stopping. About {waiting.time}.</span>
-        {:else if easier.name !== version.name}
-          <span>This connection is too slow to play {version.name === 'original' ? 'the original' : versionLabel(version)} without stopping. {versionLabel(easier)} should play straight through.</span>
+        {:else if easier && easier !== version}
+          <span>{version.name === 'original' ? 'The original' : versionLabel(version)} is arriving too slowly to play without stopping. {versionLabel(easier)} should play straight through.</span>
           <button class="btn small primary" onclick={() => choose(easier.name)}>Use {versionLabel(easier)}</button>
         {:else}
-          <span>Getting as far ahead as this browser can, about {waiting.time}. This connection is slow, so the film may still stop later.</span>
+          <span>Getting as far ahead as this browser can, about {waiting.time}. It’s arriving slowly, so the film may still stop later.</span>
         {/if}
         <button class="btn small dark" onclick={release}>Play now</button>
       </div>
@@ -253,12 +279,14 @@
   video:focus-visible { outline: none; }
   .frame { position: relative; }
   video { width: 100%; aspect-ratio: 16 / 9; max-height: 78vh; min-height: 240px; border-radius: 14px; background: #000; display: block; }
-  .over { position: absolute; top: 12px; right: 12px; display: flex; align-items: center; gap: 8px; }
+  .over { position: absolute; top: 12px; right: 12px; display: flex; align-items: center; gap: 8px; transition: opacity .3s; }
+  .over.away:not(:has(:focus-visible), :has([aria-expanded="true"])) { opacity: 0; pointer-events: none; }
   .frame :global(.dark) { background: rgba(18,18,22,.78); border-color: rgba(255,255,255,.3); color: #fff; }
   .frame :global(.dark:hover) { color: #fff !important; border-color: #fff !important; }
   .wait { position: absolute; left: 50%; top: 50%; translate: -50% -50%; width: max-content; max-width: min(420px, calc(100% - 32px)); display: flex; flex-wrap: wrap; justify-content: center; gap: 10px;
     padding: 14px 18px; border-radius: 13px; background: rgba(18,18,22,.86); color: #fff; font-size: 14px; line-height: 1.45; text-align: center; }
-  .wait span { flex: 1 1 100%; }
+  .wait span { flex: 1 1 100%; text-wrap: balance; }
+  @media (max-width: 600px) { .wait { padding: 9px 12px; gap: 8px; font-size: 13px; line-height: 1.35; } }
   .info { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 12px 0 0; padding: 12px 15px; border-radius: 12px; border: 1px solid var(--border);
     background: var(--surface-2); font-size: 13.5px; line-height: 1.45; }
   .info > :global(.icon) { color: var(--accent); }

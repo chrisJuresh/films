@@ -3,7 +3,6 @@
 
 /** Browsers hold about 150 MB of film, some of it already watched. */
 const HOLDS = 110e6;
-export const secondsHeld = (bitrate) => Math.min(120, (HOLDS * 8) / bitrate);
 
 /** Read off a line through points: the value in `ys` at `x` in `xs`. */
 function read(xs, ys, x) {
@@ -11,6 +10,12 @@ function read(xs, ys, x) {
   if (i < 0) return ys.at(-1);
   if (i === 0) return ys[0];
   return ys[i - 1] + ((ys[i] - ys[i - 1]) * (x - xs[i - 1])) / (xs[i] - xs[i - 1] || 1);
+}
+
+/** How many seconds of film from here on the browser can hold. */
+export function secondsHeld({ version, profile: { times, bytes }, bitrate, from }) {
+  const seconds = version.name === 'original' ? read(bytes, times, read(times, bytes, from) + HOLDS * (bitrate / version.bitrate)) - from : (HOLDS * 8) / version.bitrate;
+  return Math.min(240, Math.max(seconds, 10));
 }
 
 /** How much of the untouched film has to be here, from the moment `from`, for the rest to arrive in
@@ -43,7 +48,8 @@ export function pickVersion(versions, wanted, { screen, speed, profile, bitrate,
     return converted.find((v) => v.name === wanted && v.width < original.width) || original;
   }
   if (original) {
-    const start = headStart(profile, { from, speed: speed * 0.85, share: original.bitrate / bitrate });
+    // With a good margin: where it only just fits, every skip would mean a long wait.
+    const start = headStart(profile, { from, speed: speed * 0.75, share: original.bitrate / bitrate });
     if (start.most < HOLDS * 0.8 && start.bytes * 8 < speed * 30) return original;      // half a minute's wait at most
   }
   const fits = converted.filter((v) => Number(v.name) <= Math.max(720, screen.height * 1.05));
@@ -59,10 +65,11 @@ export function aheadNeeded({ version, profile, bitrate, from, speed, rate = 1, 
     const start = headStart(profile, { from, speed: speed * 0.85, share: version.bitrate / bitrate, rate });
     return { seconds: spare + start.seconds, last: start.most < HOLDS };
   }
-  if (!pace || pace >= rate * 1.25) return { seconds: spare, last: true };
+  if (!pace) return { seconds: spare + 4, last: true };      // long enough to find out
+  if (pace >= rate * 1.25) return { seconds: spare, last: true };
   if (pace >= rate * 1.05) return { seconds: spare + 8, last: true };
   const seconds = spare + Math.max(20, (profile.times.at(-1) - from) * (1 - (pace * 0.95) / rate));
-  return { seconds, last: seconds < secondsHeld(version.bitrate) };
+  return { seconds, last: seconds < secondsHeld({ version, profile, bitrate, from }) };
 }
 
 /** What to call a version in a menu. */

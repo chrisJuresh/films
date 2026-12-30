@@ -1,7 +1,7 @@
 // Which version of a film the browser plays, and how far ahead it gets first.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { aheadNeeded, headStart, pickVersion, screenSize, versionLabel } from '../src/lib/quality.js';
+import { aheadNeeded, headStart, pickVersion, screenSize, secondsHeld, versionLabel } from '../src/lib/quality.js';
 
 const HOUR = 3600;
 /** A film from its bitrate in each ten minutes, in Mb/s. */
@@ -47,7 +47,7 @@ const pick = (wanted, speed, all = versions) => pickVersion(all, wanted, { ...di
 
 test('by default you get the original if it will play through, or else the best this screen shows', () => {
   assert.equal(pick('screen', 95e6), 'original');
-  assert.equal(pick('screen', 60e6), '1440');
+  assert.equal(pick('screen', 78e6), '1440');                              // it would only just fit
   assert.equal(pick('screen', 14e6), '1080');
   assert.equal(pick('screen', 1e6), '720');
   assert.equal(pickVersion(versions, 'screen', { ...disc, screen: { width: 1920, height: 1080 }, speed: 30e6 }).name, '1080');
@@ -58,9 +58,16 @@ test('a busy scene later on counts too, as browsers can only hold so much', () =
   assert.equal(start.bytes, 0);
   assert.equal(Math.round(start.most / 1e6), 750);
   const v = [{ ...versions[0], bitrate: 33.3e6 }, ...versions.slice(1)], about = { profile: film, bitrate: 33.3e6, screen: disc.screen };
-  assert.equal(pickVersion(v, 'screen', { ...about, speed: 50e6 / 0.85 }).name, '1440');
+  assert.equal(pickVersion(v, 'screen', { ...about, speed: 60e6 }).name, '1440');
   assert.equal(pickVersion(v, 'screen', { ...about, speed: 95e6 }).name, 'original');
   assert.equal(aheadNeeded({ version: v[0], ...about, from: 0, speed: 50e6 }).last, false);
+});
+
+test('a browser holds more seconds of a quiet scene than of a busy one', () => {
+  const about = { version: { ...versions[0], bitrate: 40e6 }, profile: filmOf(20, 60), bitrate: 40e6 };
+  assert.equal(Math.round(secondsHeld({ ...about, from: 0 })), 44);
+  assert.equal(Math.round(secondsHeld({ ...about, from: 700 })), 15);
+  assert.equal(Math.round(secondsHeld({ ...about, version: versions[1], from: 0 })), 65);
 });
 
 test('what you choose is what you get, however slow the connection', () => {
