@@ -12,7 +12,8 @@ the website itself.
 - `src-tauri/src/` holds the commands both pages call through `window.__TAURI__`:
   - `player.rs`: mpv, and opening links. When mpv closes, the site is told where you stopped or that
     the film finished.
-  - `download.rs`: saving a film. Interrupted saves resume; one save per film at a time.
+  - `download.rs`: saving a film. Interrupted saves resume, in another folder if asked; one save per
+    film at a time.
   - `files.rs`: list, name, reveal, move and delete saved films.
   - `saves.rs`: `saves.json` (in the app's config folder), which records where each film was saved.
   - `update.rs`: installs a new release when the app opens.

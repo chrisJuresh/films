@@ -123,7 +123,7 @@
     <aside class="sidebar" class:open={drawer} hidden={onFilm} bind:this={sidebar}>
       <button class="drawer-close" onclick={closeDrawer} aria-label="Close menu"><Icon name="x" size={16} /></button>
       <a class="brand" href="/" onclick={closeDrawer}>
-        <span class="brand-mark"><Icon name="film" size={16} /></span><span class="brand-word">FILM&nbsp;INDEX</span>
+        <svg class="brand-mark" viewBox="0 0 13 11" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M1 0h11a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V1a1 1 0 0 1 1-1zM1 1h2v1H1zM4 1h2v1H4zM7 1h2v1H7zM10 1h2v1h-2zM1 3h5v5H1zM7 3h5v5H7zM1 9h2v1H1zM4 9h2v1H4zM7 9h2v1H7zM10 9h2v1h-2z"/></svg><span class="brand-word">FILM&nbsp;INDEX</span>
       </a>
       {@render searchBox()}
       {#if isApp && $appVersion?.available}<button class="foot-link update" onclick={getUpdate}><Icon name="download" size={15} /> Update the app to {$appVersion.latest}</button>{/if}
