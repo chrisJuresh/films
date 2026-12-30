@@ -23,7 +23,7 @@ import { join } from 'node:path';
 
 const SCREEN = { width: 2560, height: 1440 };
 const PRESET = 6;                                    // slower ones only save a little more space, at the same quality
-const CRF = { best: 12, start: 19, most: 26 };       // lower is better and bigger; film grain starts to go beyond 26
+const CRF = { best: 8, start: 19, most: 26 };        // lower is better and bigger; film grain starts to go beyond 26
 const CLIPS = 6, CLIP_SECONDS = 5;
 /** Points of VMAF a copy may lose. People notice a difference at about 6: this allows less than
  *  half that on average, and less than one whole step in the worst twentieth of frames. */

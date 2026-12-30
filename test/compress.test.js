@@ -46,11 +46,11 @@ test('finds the smallest setting that looks the same', async () => {
   for (const limit of [12, 13, 17, 19, 22, 26, 40]) {
     const f = film(limit, (crf) => 40 - crf);
     assert.equal((await findQuality(f.attempt, 1000)).crf, Math.min(limit, 26));
-    assert.ok(f.tried.length <= 4, `${f.tried}`);
+    assert.ok(f.tried.length <= 5, `${f.tried}`);
   }
 });
 test('uses the best setting when nothing scores well enough, and there is still a saving', async () => {
-  assert.equal((await findQuality(film(0, () => 10).attempt, 1000)).crf, 12);
+  assert.equal((await findQuality(film(0, () => 10).attempt, 1000)).crf, 8);
 });
 test('leaves films alone that are already small, unless told to', async () => {
   const f = film(15, () => 900);
