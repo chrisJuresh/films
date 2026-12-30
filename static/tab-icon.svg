@@ -1,22 +1,3 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <!-- favicon.svg redrawn for a browser tab: whole pixels at 16px, without the badges and play bars. -->
-  <clipPath id="a"><rect y="4" width="15" height="24" rx="3"/></clipPath>
-  <clipPath id="b"><rect x="17" y="4" width="15" height="24" rx="3"/></clipPath>
-  <g clip-path="url(#a)">
-    <path fill="#F8C18C" d="M0 4h15v24H0z"/>
-    <circle cx="9.5" cy="11" r="4.5" fill="#F9DE81"/>
-    <path fill="#FF837D" d="M1 14h6v4l2 4H-1l2-4z"/>
-    <path fill="#D9625F" d="M1 14h2v4l-1 4h-3l2-4z"/>
-    <path fill="#BA6561" d="M0 22h15v6H0z"/>
-    <path fill="#2B2527" d="M8 10h4v14H8z"/>
-  </g>
-  <g clip-path="url(#b)">
-    <path fill="#22262F" d="M17 4h15v24H17z"/>
-    <circle cx="16" cy="5" r="9" fill="#9ABEFF"/>
-    <path fill="none" stroke="#7D8799" stroke-width="2" d="M15 11Q23 17.5 34 17.5"/>
-    <path fill="none" stroke="#fff" stroke-width="2.5" d="M15 9Q23 15.5 34 15.5"/>
-    <path fill="#C4D8FF" d="M27.5 4h3l-4 12h-2z"/>
-    <path fill="#A4AEBF" d="M25.5 18l3.5 3-6 1.5zM23.5 17l-4 2 3 2.5z"/>
-    <path fill="#fff" d="M24 15.5l3 .8-1.5 5.200L20.5 27l1.5-7z"/>
-  </g>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+<!-- favicon.svg redrawn for a browser tab: whole pixels at 16px, without the numbers and stars. --><mask id="h"><rect y="1" width="16" height="14" rx="1.44" fill="#fff"/><path d="M1 2h2v1h-2zM5 2h2v1h-2zM9 2h2v1h-2zM13 2h2v1h-2zM1 13h2v1h-2zM5 13h2v1h-2zM9 13h2v1h-2zM13 13h2v1h-2z"/></mask><clipPath id="a"><path d="M0 4h8v8H0z"/></clipPath><clipPath id="b"><path d="M8 4h8v8H8z"/></clipPath>
+<g mask="url(#h)"><path fill="#BA6561" d="M0 1h8v14H0z"/><path fill="#56607A" d="M8 1h8v14H8z"/><g clip-path="url(#a)"><path fill="#F8C18C" d="M0 4h8v8H0z"/><circle cx="5.9" cy="6.46" r="2.27" fill="#F9DE81"/><path fill="#FF837D" d="M1 7H4V8.63L4.8 10H0V9.31L1 8.63z"/><path fill="#D9625F" d="M1 7H2V10H0V9.31L1 8.63z"/><path fill="#BA6561" d="M0 10h8V12H0z"/><path fill="#2B2527" d="M5 6h2V11h-2z"/></g><g clip-path="url(#b)"><path fill="#22262F" d="M8 4h8v8H8z"/><circle cx="8" cy="4.11" r="3.96" fill="#9ABEFF"/><path fill="none" stroke="#7D8799" stroke-width="0.8" d="M7.33 6.63Q11.33 8.91 16.67 8.69"/><path fill="none" stroke="#fff" stroke-width="1.11" d="M7.33 5.83Q11.33 8.11 16.67 7.89"/><path fill="#C4D8FF" d="M13.47 4L15.2 4L12.87 8.29L11.87 8.29z"/><path fill="#A4AEBF" d="M12.27 8.8L14.13 9.94L11.47 10.4zM11.6 8.51L9.6 9.49L11.07 10.29z"/><path fill="#fff" d="M11.6 8L13.07 8.34L12.27 10.29L10 11.89L10.67 9.71z"/></g></g></svg>

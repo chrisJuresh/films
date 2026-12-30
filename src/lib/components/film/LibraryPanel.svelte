@@ -32,11 +32,12 @@
   ].filter((w) => w && w.needs !== false));
 
   /* ---- saving to this PC (desktop app) ---- */
-  const RESTART = 'Starts again from the beginning';   // a half-saved film can't change folder
+  // Older apps can't take a half-saved film to another folder.
+  let restart = $derived(save?.state === 'partial' && !save.movable && 'Starts again from the beginning');
   let folders = $derived([                           // each saves this film there; the last changes what the button does
-    ...$recentFolders.map((dir) => ({ label: `Save to ${folderName(dir)}`, hint: save?.state === 'partial' && !sameFolder(parentFolder(save.path), dir) ? RESTART : dir, icon: 'folder', checked: sameFolder(dir, $saveFolder), act: () => saveToPc(film, dir) })),
-    { label: 'Save to the app’s own folder', hint: save?.state === 'partial' && !inAppFolder(save.path) && RESTART, icon: 'hdd', checked: !$saveFolder, act: () => saveToPc(film, '') },
-    { label: 'Save to another folder…', hint: save?.state === 'partial' ? RESTART : 'Just this film', icon: 'external', act: () => saveElsewhere(film) },
+    ...$recentFolders.map((dir) => ({ label: `Save to ${folderName(dir)}`, hint: (!sameFolder(parentFolder(save?.path), dir) && restart) || dir, icon: 'folder', checked: sameFolder(dir, $saveFolder), act: () => saveToPc(film, dir) })),
+    { label: 'Save to the app’s own folder', hint: !inAppFolder(save?.path) && restart, icon: 'hdd', checked: !$saveFolder, act: () => saveToPc(film, '') },
+    { label: 'Save to another folder…', hint: restart || 'Just this film', icon: 'external', act: () => saveElsewhere(film) },
     { label: 'Change the usual folder…', hint: 'For films you save from now on', icon: 'hdd', act: chooseSaveFolder }
   ]);
 

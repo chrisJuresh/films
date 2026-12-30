@@ -8,7 +8,8 @@
 //             be told apart is used for the whole film. HDR stays HDR in the copy, for
 //             the player to convert as it does the original's, but the two are compared
 //             as ordinary video, since that is what this screen shows.
-//   sound     every track, with all its channels: Opus at rates where listening tests
+//   sound     every track, with all its channels (but height speakers, which Opus has no
+//             place for, are mixed into the front): Opus at rates where listening tests
 //             can't separate it from the source. Tracks that are already AAC, MP3 or
 //             Opus are left as they are, since compressing them twice would only hurt.
 //   the rest  subtitles, chapters and fonts, unchanged.
@@ -112,7 +113,9 @@ const pictureCodec = (crf) => ['-c:v', 'libsvtav1', '-preset', String(PRESET), '
 const LOSSY_AND_PLAYABLE = ['aac', 'mp3', 'opus', 'vorbis'];
 const TEXT_SUBTITLES = ['mov_text', 'text'];
 const SUBTITLES = ['subrip', 'ass', 'ssa', 'webvtt', 'hdmv_pgs_subtitle', 'hdmv_text_subtitle', 'dvd_subtitle', 'dvb_subtitle', ...TEXT_SUBTITLES];
-const OPUS_LAYOUTS = 'mono|stereo|3.0|quad|5.0|5.1|6.1|7.1';
+/** The speakers to compress a track for: the nearest to its own that Opus has. ffmpeg would take
+ *  stereo to be nearest to 2.1 and leave the subwoofer out, so those with one get 5.1. */
+export const opusSpeakers = (a) => (/^[234]\.1$/.test(a.channel_layout || '') ? '5.1' : 'mono|stereo|3.0|quad|5.0|5.1|6.1|7.1');
 
 /** kbit/s at which Opus can't be told from its source, and never more than a lossy source has itself. */
 export function opusRate(a) {
@@ -135,7 +138,7 @@ export function encodeArgs(info, src, out, crf) {
       else {
         // Dolby decoders squash loud and quiet together unless told not to.
         if (['ac3', 'eac3'].includes(stream.codec_name)) decode.push(`-drc_scale:${stream.index}`, '0');
-        codec.push(`-c:a:${a}`, 'libopus', `-b:a:${a}`, `${opusRate(stream)}k`, `-filter:a:${a}`, `aformat=channel_layouts=${OPUS_LAYOUTS}`);
+        codec.push(`-c:a:${a}`, 'libopus', `-b:a:${a}`, `${opusRate(stream)}k`, `-filter:a:${a}`, `aformat=channel_layouts=${opusSpeakers(stream)}`);
       }
       a++;
     } else if (stream.codec_type === 'subtitle' && SUBTITLES.includes(stream.codec_name)) {

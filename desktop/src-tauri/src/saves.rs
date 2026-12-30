@@ -73,6 +73,8 @@ pub struct LocalFilm {
     pub total: Option<u64>,
     /// Being saved right now.
     pub active: bool,
+    /// Tells the site that `download_to_pc` knows `move_part`.
+    pub movable: bool,
 }
 
 pub struct Store {
@@ -241,6 +243,7 @@ impl Store {
                 title: save.title,
                 total: save.total.filter(|_| !complete),
                 active: false,
+                movable: true,
             })
         };
         ids.into_iter().filter_map(film).collect()

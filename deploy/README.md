@@ -110,7 +110,8 @@ read. Everyone chooses for themselves, with the switch in the sidebar, whether
 they watch and save originals or compressed copies.
 
 The copies are meant to be indistinguishable on a Dell S3220DGF and a hi-fi:
-10-bit AV1 at no more than 2560x1440, HDR kept, Opus sound with every channel,
+10-bit AV1 at no more than 2560x1440, HDR kept, Opus sound with every channel
+(height speakers mixed into the front),
 and all subtitles. Each film's quality is found by compressing clips from it and
 comparing them with the original (VMAF). A film that wouldn't get at least a
 fifth smaller keeps its original. How it works, and the numbers to change, are at

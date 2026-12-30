@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { asSeen, encodeArgs, findQuality, lost, opusRate, pictureFilter, probe, reasonToKeep, run, selfTest, Stopped } from '../src/lib/server/compress.js';
+import { asSeen, encodeArgs, findQuality, lost, opusRate, opusSpeakers, pictureFilter, probe, reasonToKeep, run, selfTest, Stopped } from '../src/lib/server/compress.js';
 import { chooseFile, fileResponse } from '../src/lib/server/media.js';
 import { createCompressor } from '../src/lib/server/compressor.js';
 
@@ -98,6 +98,17 @@ test('HDR is judged as an ordinary screen shows it', async (t) => {
   assert.match(asSeen({ color_transfer: 'smpte2084' }), /tin=smpte2084.*tonemap/);
   assert.match(asSeen({ color_transfer: 'arib-std-b67' }), /tin=arib-std-b67.*tonemap/);
   try { await selfTest(); } catch (e) { if (e.code === 'ENOENT') return t.skip('needs ffmpeg'); throw e; }   // runs it for real
+});
+
+test('no speaker is left out', async (t) => {
+  for (const [layout, speaker] of [['2.1', 2], ['3.1', 3], ['4.1', 4], ['5.1', 3], ['5.1(side)', 5], ['6.1', 6], ['7.1', 7], ['5.1.2', 7]]) {
+    // A tone in one speaker only: it has to come out somewhere.
+    const graph = `sine=duration=0.2,pan=${layout}|c${speaker}=c0,aformat=channel_layouts=${opusSpeakers({ channel_layout: layout })},astats=measure_perchannel=none`;
+    let err;
+    try { ({ err } = await run('ffmpeg', ['-hide_banner', '-nostdin', '-f', 'lavfi', '-i', graph, '-f', 'null', '-'])); }
+    catch (e) { if (e.code === 'ENOENT') return t.skip('needs ffmpeg'); throw e; }
+    assert.ok(Number(/RMS level dB: (\S+)/.exec(err)[1]) > -60, `${layout}, speaker ${speaker}`);
+  }
 });
 
 test('languages, titles and fonts come along', async (t) => {
