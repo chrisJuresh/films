@@ -11,6 +11,7 @@
   let video = $state(), problem = $state('');
   // svelte-ignore state_referenced_locally
   let startAt = resume > 5 ? resume : 0;
+  let loadingFrom = 0;                                 // where in the film the piece being fetched starts
   let saved = 0, hls = null, closed = false, stopStreaming = () => {}, instead = null, restarts = 0;
 
   onMount(() => {
@@ -61,6 +62,8 @@
     const known = Number(stored('films-connection'));        // how fast it was last time, in bits a second
     hls = new Hls({
       abrController: chooserFor(Hls),
+      // The server starts converting when asked for a quality's header, so say where from.
+      xhrSetup: (xhr, address) => { if (address.includes('-header.mp4')) xhr.open('GET', `${address}&now=${Math.floor(video?.currentTime || startAt)}`); },
       startPosition: startAt || -1, maxBufferLength: 30, maxMaxBufferLength: 60, backBufferLength: 60,
       abrEwmaDefaultEstimate: known || 80e6,               // the first time, try the best picture and step down if it can't keep up
       fragLoadPolicy: { default: { maxTimeToFirstByteMs: 30_000, maxLoadTimeMs: 120_000,
@@ -78,6 +81,7 @@
       hls.config.maxBufferLength = Math.min(30, 640e6 / bitrate);
       hls.config.backBufferLength = Math.min(60, 320e6 / bitrate);
     });
+    hls.on(Hls.Events.FRAG_LOADING, (_, { frag }) => { if (frag.sn !== 'initSegment') loadingFrom = frag.start; });
     let recovered = false, waited = 0;
     hls.on(Hls.Events.FRAG_LOADED, () => { waited = 0; });
     hls.on(Hls.Events.ERROR, (_, e) => {
@@ -94,6 +98,14 @@
     });
     hls.loadSource(url);
     hls.attachMedia(video);
+  }
+
+  /** hls.js drops what it was loading if you skip forwards. Do the same backwards, or that has to finish first. */
+  function onSeeking() {
+    const to = video.currentTime, { buffered } = video;
+    if (!hls || !(to < loadingFrom)) return;
+    for (let i = 0; i < buffered.length; i++) if (to >= buffered.start(i) && to < buffered.end(i)) return;
+    hls.stopLoad(); hls.startLoad(to);
   }
 
   function onReady() {
@@ -119,7 +131,7 @@
 <section class="player" use:panel={{ onclose, block: 'center', focus: 'video' }} aria-label="Player">
   <div class="frame">
     <!-- svelte-ignore a11y_media_has_caption -->
-    <video bind:this={video} controls playsinline onloadedmetadata={onReady} ontimeupdate={onTime} onpause={remember} onended={onEnded}
+    <video bind:this={video} controls playsinline onloadedmetadata={onReady} ontimeupdate={onTime} onseeking={onSeeking} onpause={remember} onended={onEnded}
            onerror={() => { if (!hls && video?.error) { const next = instead; instead = null; failed(next); } }}></video>
     <button class="icon-btn close" onclick={onclose} aria-label="Close player" title="Close player (Esc)"><Icon name="x" size={16} /></button>
   </div>

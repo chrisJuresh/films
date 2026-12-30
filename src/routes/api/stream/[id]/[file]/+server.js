@@ -18,8 +18,8 @@ export async function GET({ params, url }) {
   if (!quality || (quality === 'original' && !film.cuts)) throw error(404, 'Not found.');
   if (what === '.m3u8') return answer(playlist(film, quality, url.search), list);
 
-  const at = Number(url.searchParams.get('at')) || 0;
-  const bytes = await (what === '-header.mp4' ? headerFor(player, film, quality, at) : segmentFor(player, film, quality, parseInt(what.slice(1), 10)))
+  const at = Number(url.searchParams.get('at')) || 0, now = url.searchParams.has('now') ? Number(url.searchParams.get('now')) || 0 : undefined;
+  const bytes = await (what === '-header.mp4' ? headerFor(player, film, quality, at, now) : segmentFor(player, film, quality, parseInt(what.slice(1), 10)))
     .catch(() => { throw error(503, 'The film couldn’t be prepared for playing.'); });
   if (!bytes) throw error(404, 'Not found.');
   return answer(bytes, 'video/mp4', 'private, max-age=3600');

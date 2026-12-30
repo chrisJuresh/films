@@ -15,10 +15,10 @@ export function chooserFor(Hls) {
   return class extends Hls.DefaultConfig.abrController {
     constructor(hls) {
       super(hls);
-      // It gives up on a segment that is slow to arrive. But while the server is still converting it,
-      // asking for a smaller one instead only starts that work again.
+      // It gives up on a segment after half its length, which a big one often needs anyway, and even
+      // while the server is still converting it. Starting over with a smaller one then takes longer.
       const check = this._abandonRulesCheck;
-      this._abandonRulesCheck = (loaded) => { if (this.fragCurrent?.stats.loading.first) check(loaded); };
+      this._abandonRulesCheck = (loaded) => { const { first } = this.fragCurrent?.stats.loading || {}; if (first && performance.now() - first > 4000) check(loaded); };
     }
     findBestLevel(speed, lowest, highest) {
       return bestLevel(this.hls.levels, speed, { lowest, highest, now: this.lastLoadedFragLevel });

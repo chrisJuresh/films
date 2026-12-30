@@ -358,8 +358,8 @@ export function stopPlaying(player) {
 }
 
 /** The start of every segment's MP4. The same ffmpeg then goes on to make the segments,
- *  so it begins where the player is, or for a new player where it will be (`at`). */
-export async function headerFor(player, film, quality, at = 0) {
+ *  so it begins where the player is (`now`, if it says), or for a new player where it will be (`at`). */
+export async function headerFor(player, film, quality, at = 0, now) {
   const known = _way.get(film.path);
   if (known && known.way !== waysFor(film)[0] && Date.now() - known.since > WAY_MS) _way.delete(film.path);
   const key = () => `${film.path}:${film.bitrate}:${quality}:${quality === 'original' ? '' : _way.get(film.path)?.way}`;
@@ -369,7 +369,7 @@ export async function headerFor(player, film, quality, at = 0) {
   const making = () => mine().find((s) => s.quality === quality && !s.failed);
   let session = making();
   if (!session) {
-    const from = mine()[0]?.position ?? at;
+    const from = now ?? mine()[0]?.position ?? at;
     session = open(player, film, quality, Math.max(0, cutsFor(film, quality).findLastIndex((t) => t <= from)));
   }
   let header;
