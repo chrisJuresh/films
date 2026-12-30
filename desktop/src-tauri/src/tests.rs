@@ -106,7 +106,7 @@ fn both_pages_may_call_every_command() {
         .split(',')
         .filter_map(|c| c.trim().split("::").nth(1))
         .collect();
-    assert_eq!(commands.len(), 15);
+    assert_eq!(commands.len(), 17);
     for command in commands {
         assert!(call(local, command), "{command} from the local page");
         assert!(
