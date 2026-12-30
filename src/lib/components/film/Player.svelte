@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import Icon from '../Icon.svelte';
   import { api } from '$lib/api.js';
-  import { isApp } from '$lib/desktop.js';
+  import { isApp, store, stored } from '$lib/desktop.js';
   import { panel } from '$lib/panel.js';
   let { film, resume = 0, onposition, onclose } = $props();
 
@@ -47,14 +47,25 @@
     stopStreaming = () => { fetch(url, { method: 'DELETE', keepalive: true }).catch(() => {}); };
     if (closed) return;
     if (!Hls.isSupported()) { video.src = url; return; }     // iPhones play HLS by themselves
+    const known = Number(stored('films-connection'));        // how fast it was last time, in bits a second
     hls = new Hls({
       startPosition: startAt || -1, maxBufferLength: 30, maxMaxBufferLength: 60, backBufferLength: 60,
-      abrEwmaDefaultEstimate: 80e6,                        // begin with the best picture, and step down if it can't keep up
+      abrEwmaDefaultEstimate: known || 80e6,               // the first time, try the best picture and step down if it can't keep up
       fragLoadPolicy: { default: { maxTimeToFirstByteMs: 30_000, maxLoadTimeMs: 120_000,
         timeoutRetry: { maxNumRetry: 2, retryDelayMs: 0, maxRetryDelayMs: 0 }, errorRetry: { maxNumRetry: 3, retryDelayMs: 1000, maxRetryDelayMs: 4000 } } }
     });
     // Judge the connection by how fast a segment arrives, not by how long it took to make.
     hls.on(Hls.Events.FRAG_LOADED, (_, { frag: { stats: { loading } } }) => { loading.start = Math.max(loading.start, loading.first); });
+    hls.on(Hls.Events.FRAG_BUFFERED, () => { store('films-connection', String(Math.round(hls.bandwidthEstimate))); });
+    // By itself it never starts above 1080p if the smaller versions are in another format.
+    if (original) hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      const best = hls.levels.findIndex((l) => l.uri.includes('/original.m3u8')), { bitrate } = hls.levels[best];
+      if (known && known < bitrate) return;
+      hls.startLevel = best;
+      // Browsers only hold about 150 MB, which is not many seconds of a 4K disc.
+      hls.config.maxBufferLength = Math.min(30, 640e6 / bitrate);
+      hls.config.backBufferLength = Math.min(60, 320e6 / bitrate);
+    });
     let recovered = false;
     hls.on(Hls.Events.ERROR, (_, e) => {
       if (!e.fatal || closed) return;

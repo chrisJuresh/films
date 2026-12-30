@@ -82,7 +82,7 @@ async function inspect(path, size) {
   const [n, d] = String(v.avg_frame_rate || '').split('/').map(Number);
   return {
     path, duration, height: v.height, width: v.width, codec, audio: a?.codec_name || null, video: v.index, sound: a?.index ?? null,
-    hdr: /smpte2084|arib-std-b67/.test(v.color_transfer || ''), hevc: v.codec_name === 'hevc',
+    hdr: { smpte2084: 'PQ', 'arib-std-b67': 'HLG' }[v.color_transfer] || null, hevc: v.codec_name === 'hevc',
     copyAudio: a?.codec_name === 'aac' && a.profile === 'LC' && a.channels <= 2,
     container: /\.webm$/i.test(path) ? 'video/webm' : /\.(mp4|m4v|mov)$/i.test(path) ? 'video/mp4' : null, vcodec: v.codec_name,
     fps: n > 0 && d > 0 ? n / d : 24, bitrate: Math.round((size * 8) / duration), cuts
@@ -131,7 +131,7 @@ export function qualities(film, { original = true } = {}) {
 export function masterPlaylist(film, options, query = '') {
   const sound = film.sound === null ? '' : ',mp4a.40.2';
   return ['#EXTM3U', '#EXT-X-VERSION:7', ...qualities(film, options).flatMap((q) =>
-    [`#EXT-X-STREAM-INF:BANDWIDTH=${q.bandwidth},RESOLUTION=${q.width}x${q.height},CODECS="${q.codec}${sound}"`, `${q.name}.m3u8${query}`])].join('\n') + '\n';
+    [`#EXT-X-STREAM-INF:BANDWIDTH=${q.bandwidth},RESOLUTION=${q.width}x${q.height},CODECS="${q.codec}${sound}",VIDEO-RANGE=${(q.name === 'original' && film.hdr) || 'SDR'}`, `${q.name}.m3u8${query}`])].join('\n') + '\n';
 }
 
 export function playlist(film, quality, query = '') {

@@ -31,7 +31,7 @@ It runs on my home server at **films.chrisj.uk**, behind a Cloudflare Tunnel wit
 
 **Playback**
 
-- **In the browser**: plays the file directly when the codec allows, streams an on-the-fly Intel iGPU (VAAPI) transcode when it doesn't, or builds a one-time seekable SVT-AV1 10-bit copy (HDR sources tone-mapped to SDR) with live encode progress.
+- **In the browser**: plays the file directly when the browser can open it. Anything else is streamed as HLS, and you can skip anywhere: the picture is sent untouched if the browser can show it (H.264, HEVC, AV1) with only the sound converted, and otherwise converted on the Intel iGPU (VAAPI). It steps down to 1080p or 720p on slower connections.
 - **In mpv** via the desktop app: streams the untouched original (no lossy re-encode), authenticates through Cloudflare Access automatically, resumes where you left off, and reports the position back so your watched-% stays in sync.
 - **Offline**: "Save to PC" downloads the source file to any folder (and moves it between folders and drives later) with resume-after-disconnect (HTTP Range), retry, and app-wide progress.
 - Playback position is stored per user across all three modes.
@@ -75,7 +75,7 @@ Three deliberate design choices shape the codebase:
 ```
 sync/       Python pipeline: TSPDT .xls → SQLite (+ age-rating backfill)
 src/        SvelteKit app
-  lib/server/   the catalogue (in memory), the database, Radarr/Prowlarr/qBittorrent clients, transcoding, metadata
+  lib/server/   the catalogue (in memory), the database, Radarr/Prowlarr/qBittorrent clients, streaming, metadata
   routes/       catalogue, film page, downloads tracker, letterboxd, /api/*
 desktop/    Tauri v2 (Rust) desktop app — mpv playback, save-to-PC, updates
 deploy/     Dockerfile, compose stack, deployment docs (tunnel + Access + GHCR)
@@ -139,7 +139,7 @@ Personal project, in active development (December 2026). Built for one homelab, 
   the catalogue runs at **[demo.films.chrisj.uk](https://demo.films.chrisj.uk)** —
   same ranking, search, facets and per-visitor lists, without the home-server
   integrations (see [`deploy/README.md`](deploy/README.md#public-demo)).
-- In-browser streaming of non-web codecs is a live transcode: instant, but with limited seeking until a one-time encoded copy is made.
+- The browser player has no subtitles yet, and plays the first soundtrack. mpv, through the desktop app, has both.
 - mpv position sync captures where you stopped (via mpv's watch-later file on quit); continuous in-playback polling over mpv's IPC socket is a noted follow-up.
 - The download pipeline assumes an existing Radarr (and optionally Prowlarr/qBittorrent) install; this app orchestrates your own tools rather than replacing them.
 

@@ -10,8 +10,8 @@ const tauri = typeof window === 'undefined' ? null : window.__TAURI__;
 export const isApp = !!tauri?.core?.invoke;
 const invoke = (command, args) => tauri.core.invoke(command, args);
 const reason = (e) => (typeof e === 'string' ? e : e?.message) || 'something went wrong';
-const store = (key, value) => { try { value == null ? localStorage.removeItem(key) : localStorage.setItem(key, value); } catch { /* private mode */ } };
-const stored = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
+export const store = (key, value) => { try { value == null ? localStorage.removeItem(key) : localStorage.setItem(key, value); } catch { /* private mode */ } };
+export const stored = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
 
 export const RELEASES_URL = 'https://github.com/chrisJuresh/films/releases/latest';
 
