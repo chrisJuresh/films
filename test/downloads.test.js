@@ -215,3 +215,12 @@ test('the whole Radarr library is only fetched again when something has changed'
   assert.deepEqual(await states(), [['downloaded', null]]);
   assert.equal(fetched(), 3);
 });
+
+test('the library says which file each film has, the same way a film’s own page does', async (t) => {
+  const file = { id: 1, path: '/data/media/kane.mkv', size: 5e9, dateAdded: '2026-01-02' };
+  const { downloads } = await setup(t, { films: [{ ...KANE, hasFile: true, file }, JEANNE] });
+  const [row] = await downloads.library();
+  assert.deepEqual(row.file, { path: file.path, size: 5e9, added: '2026-01-02' });
+  const { file: own } = await downloads.status(film(KANE));
+  assert.deepEqual([own.path, own.size], [row.file.path, row.file.size]);
+});

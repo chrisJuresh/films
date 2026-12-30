@@ -3,7 +3,7 @@
 // added in 0.2 are only offered when `modern` says they exist.
 import { writable, derived, get } from 'svelte/store';
 import { api } from './api.js';
-import { confirmAction, toast } from './stores.js';
+import { compressedOnly, confirmAction, toast } from './stores.js';
 import { displayTitle } from './util.js';
 
 const tauri = typeof window === 'undefined' ? null : window.__TAURI__;
@@ -64,7 +64,8 @@ export async function chooseSaveFolder() {
 /* mpv and the downloader sign in to Cloudflare with a service token, if there is one. */
 let _auth;
 const auth = () => (_auth ??= api('/api/app-auth').catch(() => { _auth = undefined; return {}; }));
-const sourceUrl = (id) => new URL(`/api/source/${id}`, location.origin).href;
+// They aren't signed in as anyone, so the link says which file this person wants.
+const sourceUrl = (id) => new URL(`/api/source/${id}${get(compressedOnly) ? '?copy=1' : ''}`, location.origin).href;
 
 export async function saveToPc(film) {
   const id = film.id_tspdt, title = displayTitle(film.title);

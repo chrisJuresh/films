@@ -346,6 +346,26 @@ export function downloadCounts() {
   return out;
 }
 
+/* ------------------------------------------------- compressed copies ---- */
+/** Does this person want compressed copies instead of the originals? */
+export const wantsCompressed = (user) => !!getDb().prepare('SELECT compressed FROM user_settings WHERE cf_user=?').get(user)?.compressed;
+export function setWantsCompressed(user, on) {
+  getDb().prepare('INSERT INTO user_settings(cf_user, compressed) VALUES(?,?) ON CONFLICT(cf_user) DO UPDATE SET compressed=excluded.compressed').run(user, on ? 1 : 0);
+}
+
+/** Where compressor.js keeps its records. */
+export const compressedStore = () => ({
+  get: (id) => getDb().prepare('SELECT * FROM film_compressed WHERE id_tspdt=?').get(id) || null,
+  set(id, r) {
+    getDb().prepare('INSERT OR REPLACE INTO film_compressed(id_tspdt, source, source_size, state, file, size, note, tries, at) VALUES(?,?,?,?,?,?,?,?,?)')
+      .run(id, r.source, r.source_size, r.state, r.file, r.size, r.note, r.tries, Date.now());
+  },
+  /** A film that has just become another one brings its record along. */
+  adopt: (id, file) => getDb().prepare(`UPDATE film_compressed SET id_tspdt=? WHERE source=? AND source_size=?
+    AND id_tspdt IN (SELECT id_tspdt FROM manual_films WHERE merged_into=?)`).run(id, file.path, file.size, id),
+  totals: () => getDb().prepare(`SELECT count(*) done, COALESCE(SUM(source_size),0) before, COALESCE(SUM(size),0) after FROM film_compressed WHERE state='done'`).get()
+});
+
 /* ------------------------------------------------- age-rating certs ------ */
 // Replace all stored certifications for a film. certs = [{ country, cert }].
 export function setFilmCerts(id, certs) {

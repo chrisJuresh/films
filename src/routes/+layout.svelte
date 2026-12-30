@@ -3,13 +3,14 @@
   import { onMount } from 'svelte';
   import { page, navigating } from '$app/stores';
   import { afterNavigate, goto } from '$app/navigation';
-  import { counts, lastList } from '$lib/stores.js';
+  import { compressedOnly, counts, lastList } from '$lib/stores.js';
   import { LISTS, LIBRARY, currentList, listHref, openList, withParams } from '$lib/lists.js';
   import { RELEASES_URL, appVersion, getUpdate, isApp, startDesktop } from '$lib/desktop.js';
   import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
   import DemoStrip from '$lib/components/DemoStrip.svelte';
   import Filters from '$lib/components/Filters.svelte';
   import Icon from '$lib/components/Icon.svelte';
+  import QualitySwitch from '$lib/components/QualitySwitch.svelte';
   import Toast from '$lib/components/Toast.svelte';
 
   let { data, children } = $props();
@@ -23,7 +24,7 @@
   let list = $derived(onCatalogue ? currentList(params) : null);
   let library = $derived(data.demo ? null : data.downloads);
 
-  $effect.pre(() => { counts.set(data.counts); });
+  $effect.pre(() => { counts.set(data.counts); compressedOnly.set(!!data.compressed); });
   const countOf = (key) => (key === 'all' ? data.facets.total : $counts[key]);
 
   /* ---- search ---- */
@@ -154,6 +155,14 @@
         </a>
       </nav>
 
+      {#if library}
+        <section class="quality">
+          <h4>Watch and save</h4>
+          <QualitySwitch />
+          <p>{data.compressed ? 'Smaller copies that look and sound the same.' : 'The full-size files, as they were downloaded.'}</p>
+        </section>
+      {/if}
+
       {#if filtersShown}<Filters facets={data.facets} />{/if}
 
       <div class="side-foot">
@@ -182,5 +191,8 @@
   /* Only shows if a page takes a moment, so quick changes don't flicker. */
   .loading-line { position: fixed; inset: 0 0 auto; height: 2px; z-index: 400; background: var(--accent); transform-origin: left;
     animation: load 6s .2s cubic-bezier(.1,.7,.3,1) both; }
+  .quality { padding-top: 14px; border-top: 1px solid var(--border); }
+  .quality h4 { margin: 0 0 9px; font-size: 12px; font-weight: 600; color: var(--muted); }
+  .quality p { margin: 8px 2px 0; font-size: 12px; line-height: 1.4; color: var(--faint); }
   @keyframes load { from { transform: scaleX(0); } to { transform: scaleX(.9); } }
 </style>

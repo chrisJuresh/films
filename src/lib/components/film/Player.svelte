@@ -15,7 +15,7 @@
   let startAt = resume;
   let version = $state(0);
   let saved = 0;
-  let encode = $derived(library.now.encode);
+  let copy = $derived(library.now.copy);
 
   onMount(() => remember);
 
@@ -47,15 +47,16 @@
     <button class="icon-btn close" onclick={onclose} aria-label="Close player" title="Close player (Esc)"><Icon name="x" size={16} /></button>
   </div>
 
-  {#if !seekable && library.now.watch?.copy}
-    <p class="info"><Icon name="check" size={16} stroke={2.4} /><span>The browser copy is ready. You can skip around in it.</span><button class="btn small primary" onclick={useCopy}>Switch to it</button></p>
+  {#if !seekable && library.now.watch?.browser}
+    <p class="info"><Icon name="check" size={16} stroke={2.4} /><span>The compressed copy is ready. You can skip around in it.</span><button class="btn small primary" onclick={useCopy}>Switch to it</button></p>
   {:else if broken}
     <p class="info"><Icon name="alert" size={16} /><span>This film wouldn’t play here. {isApp ? 'Try the Watch button, which opens it in mpv.' : 'The desktop app can play it, or you can save a copy.'}</span></p>
   {:else if !seekable}
     <p class="info"><Icon name="info" size={16} />
-      <span>This film is being converted as you watch, so you can’t skip around{resume > 5 ? ' and it starts from the beginning' : ''}. A browser copy fixes that, and only has to be made once.</span>
-      {#if encode?.state === 'running'}<b>Making it · {encode.percent}%</b>
-      {:else}<button class="btn small" onclick={() => library.makeCopy()} disabled={library.busy}>{encode?.state === 'error' ? 'Try again' : 'Make a browser copy'}</button>{/if}
+      <span>This film is being converted as you watch, so you can’t skip around{resume > 5 ? ' and it starts from the beginning' : ''}. The compressed copy won’t have that problem.</span>
+      {#if copy?.state === 'working'}<b>{copy.percent == null ? 'Making it' : `Making it · ${copy.percent}%`}</b>
+      {:else if copy?.next}<b>It’s next in line</b>
+      {:else}<button class="btn small" onclick={() => library.makeCopy()} disabled={library.busy}>{copy?.state === 'failed' ? 'Try again' : 'Make it now'}</button>{/if}
     </p>
   {/if}
 </section>

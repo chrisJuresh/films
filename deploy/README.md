@@ -102,6 +102,32 @@ The API key stays on the server. Clicking Download adds the film to Radarr if it
 isn't there, picks the best release and starts it. If nothing is available the
 film stays monitored and downloads when something turns up.
 
+## Compressed copies
+
+The server makes a compressed copy of every film in the library, one at a time,
+newest first, and of each new download when it arrives. The originals are only
+read. Everyone chooses for themselves, with the switch in the sidebar, whether
+they watch and save originals or compressed copies.
+
+The copies are meant to be indistinguishable on a Dell S3220DGF and a hi-fi:
+10-bit AV1 at no more than 2560x1440, HDR kept, Opus sound with every channel,
+and all subtitles. Each film's quality is found by compressing clips from it and
+comparing them with the original (VMAF). A film that wouldn't get at least a
+fifth smaller keeps its original. How it works, and the numbers to change, are at
+the top of [`compress.js`](../src/lib/server/compress.js).
+
+It runs at the lowest priority but uses every idle core, and takes a few hours a
+film. Progress is on the Downloads page. Make the folder before the first start,
+or Docker makes it as root and the app can't write to it:
+
+```bash
+sudo mkdir -p /mnt/bay6/compressed && sudo chown 1001:1001 /mnt/bay6/compressed
+cd ~/films/deploy && docker compose up -d films
+```
+
+Set `FILMS_COMPRESSED` in `deploy/.env` to keep them somewhere else, and
+`COMPRESS=0` to stop making them. Deleting a film in Radarr leaves its copy.
+
 ## Public demo
 
 `https://demo.films.chrisj.uk` is the same image with `DEMO_MODE=1`. What that

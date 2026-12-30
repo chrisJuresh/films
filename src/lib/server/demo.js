@@ -62,6 +62,7 @@ const OFF_IN_DEMO = [
   '/api/source',        // the untouched original (mpv)
   '/api/stream',        // the in-browser player
   '/api/playback',      // resume positions (nothing plays here)
+  '/api/settings',      // originals or compressed copies (there are neither)
   '/api/app-auth',      // hands the desktop app a CF Access service token
   '/downloads'          // the downloads page
 ];

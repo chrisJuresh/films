@@ -1,15 +1,15 @@
 // Local media helpers: turn a Radarr file path into a path THIS container can
-// read, decide whether a browser can play a file directly, and locate encoded
-// copies. Pure Node (no SvelteKit deps) so it's testable standalone.
-import { existsSync, statSync, createReadStream } from 'node:fs';
+// read, decide whether a browser can play a file directly, and choose which of a
+// film's files to send. Pure Node (no SvelteKit deps) so it's testable standalone.
+import { existsSync, rmSync, statSync, createReadStream } from 'node:fs';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
 
 const ROOTS = (process.env.MEDIA_ROOTS || '/mnt/bay1/media,/mnt/bay2/media,/mnt/bay4/media')
   .split(',').map((s) => s.trim()).filter(Boolean);
 const RADARR_PREFIX = process.env.RADARR_MEDIA_PREFIX || '/data/media';
-export const ENCODE_DIR = process.env.ENCODE_DIR || '/data/encoded';
+const OLD_DIR = process.env.ENCODE_DIR || '/data/encoded';
+export const COMPRESSED_DIR = process.env.COMPRESSED_DIR || OLD_DIR;
 export const VAAPI_DEVICE = process.env.VAAPI_DEVICE || '/dev/dri/renderD128';
 
 /** Map a Radarr file path to a path readable in this container, or null.
@@ -37,8 +37,19 @@ export function browserPlayable(file) {
   return VIDEO_SAFE.test(v) && (!a || AUDIO_OK.test(a));
 }
 
-export function encodedFile(id) { return join(ENCODE_DIR, `${id}.mp4`); }
-export function encodedExists(id) { return existsSync(encodedFile(id)); }
+// The "browser copies" made before there were compressed ones: no subtitles, no HDR, one
+// soundtrack. Good enough until the compressed copy is there, which replaces them.
+const oldCopyPath = (id) => join(OLD_DIR, `${id}.mp4`);
+export const oldCopy = (id) => (existsSync(oldCopyPath(id)) ? oldCopyPath(id) : null);
+export const dropOldCopy = (id) => rmSync(oldCopyPath(id), { force: true });
+
+/** Which file to play or save. `compressed`: this person wants the compressed copy, not the
+ *  original. Each falls back on the other, so there is always something to watch.
+ *  In a browser, something it can play comes first; anything else is converted as it plays. */
+export function chooseFile({ original, playable, copy, old }, { compressed, browser = false }) {
+  if (browser) return (compressed ? copy : playable && original) || copy || (playable && original) || old || null;
+  return compressed ? copy || original || old : original || copy || old;
+}
 
 /** Content-Disposition for a download, with accents and quotes intact. */
 export function attachment(name) {
@@ -63,31 +74,4 @@ export function fileResponse(path, rangeHeader, { type = path.endsWith('.mkv') ?
   }
   headers['Content-Length'] = String(end - start + 1);
   return new Response(Readable.toWeb(createReadStream(path, { start, end })), { status, headers });
-}
-
-/** Source info for choosing encode settings: duration, audio channel count, and
- *  whether the video is HDR (needs tone-mapping to SDR). Best-effort defaults. */
-export function ffprobeInfo(path) {
-  return new Promise((resolve) => {
-    const fallback = { duration: null, channels: 2, hdr: false };
-    let out = '';
-    try {
-      const p = spawn('ffprobe', ['-v', 'error', '-show_entries',
-        'format=duration:stream=codec_type,channels,color_transfer,color_space,color_primaries', '-of', 'json', path]);
-      p.stdout.on('data', (d) => (out += d));
-      p.on('close', () => {
-        try {
-          const j = JSON.parse(out);
-          const dur = parseFloat(j.format?.duration);
-          const streams = j.streams || [];
-          const v = streams.find((s) => s.codec_type === 'video') || {};
-          const a = streams.find((s) => s.codec_type === 'audio') || {};
-          const tags = `${v.color_transfer || ''} ${v.color_space || ''} ${v.color_primaries || ''}`.toLowerCase();
-          const hdr = /smpte2084|arib-std-b67|bt2020/.test(tags);
-          resolve({ duration: Number.isFinite(dur) ? dur : null, channels: Number(a.channels) || 2, hdr });
-        } catch { resolve(fallback); }
-      });
-      p.on('error', () => resolve(fallback));
-    } catch { resolve(fallback); }
-  });
 }

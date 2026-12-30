@@ -51,13 +51,14 @@ export function createRadarr(settings, fetchImpl = globalThis.fetch) {
   function movies(maxAge = 45_000) {
     if (known && known.changes === changes && Date.now() - known.at < maxAge) return known.movies;
     const mine = known = { at: Date.now(), changes, movies: list('movie').then((all) => all.map(
-      ({ id, imdbId, tmdbId, hasFile, monitored, added }) => ({ id, imdbId, tmdbId, hasFile, monitored, added }))) };
+      ({ id, imdbId, tmdbId, hasFile, monitored, added, sizeOnDisk, movieFile: f }) => ({ id, imdbId, tmdbId, hasFile, monitored, added,
+        sizeOnDisk, movieFile: f && { path: f.path, size: f.size, dateAdded: f.dateAdded } }))) };
     mine.movies.catch(() => { if (known === mine) known = null; });
     return mine.movies;
   }
 
   return {
-    /** Every film in the library: [{ id, imdbId, tmdbId, hasFile, monitored, added }]. */
+    /** Every film in the library: [{ id, imdbId, tmdbId, hasFile, monitored, added, sizeOnDisk, movieFile }]. */
     movies,
 
     /** The library entry for a film, or null. */

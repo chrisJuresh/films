@@ -56,7 +56,15 @@ services:
       # turn a Radarr file path into a path this container can read (auto-picks
       # the right bay); RADARR_MEDIA_PREFIX is the Radarr side stripped first.
       - VAAPI_DEVICE=/dev/dri/renderD128
+      # Where the "browser copies" of older versions are. Each goes when the film's
+      # compressed copy replaces it.
       - ENCODE_DIR=/data/encoded
+      # Compressed copies of the whole library (src/lib/server/compress.js), so this
+      # belongs on the big disk. It stops while less than COMPRESSED_RESERVE_GB is
+      # free there. COMPRESS=0 turns compressing off.
+      - COMPRESSED_DIR=/compressed
+      - COMPRESSED_RESERVE_GB=${COMPRESSED_RESERVE_GB:-50}
+      - COMPRESS=${COMPRESS:-1}
       - MEDIA_ROOTS=${FILMS_MEDIA_ROOTS:-/mnt/bay6/media}
       - RADARR_MEDIA_PREFIX=${FILMS_RADARR_MEDIA_PREFIX:-/data/media}
     devices:
@@ -70,6 +78,8 @@ services:
       # under /mnt/bay6/media (RADARR_MEDIA_PREFIX=/data/media strips the Radarr
       # side). Adjust both this mount and MEDIA_ROOTS if your layout differs.
       - /mnt/bay6/media:/mnt/bay6/media:ro
+      # Must exist and belong to uid 1001 before the container starts (see README).
+      - ${FILMS_COMPRESSED:-/mnt/bay6/compressed}:/compressed
     ports:
       - "127.0.0.1:8100:3000"     # local health checks only (not the tunnel path)
     labels:

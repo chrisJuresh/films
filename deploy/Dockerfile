@@ -19,6 +19,16 @@ COPY src ./src
 COPY static ./static
 RUN npm run build
 
+# Compressed copies are checked against the original with VMAF, which Debian's ffmpeg is
+# built without. So they get their own, from the builds ffmpeg.org links to: pinned, and
+# checked against its hash. Playback keeps Debian's, which goes with the Intel driver.
+# (BtbN keeps month-end builds for two years. To renew it, pick a later one of those.)
+FROM node:22-alpine AS ffmpeg
+ADD --checksum=sha256:3bd3f0fbc19de29dc1ab395ca8539cd4f202d6a95be6a7ff7a8e2ddb966f92da \
+  https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-linux64-gpl-8.1.tar.xz /tmp/ffmpeg.tar.xz
+RUN tar -xJf /tmp/ffmpeg.tar.xz -C /tmp ffmpeg-n8.1.3-1018-g945159fc5b-linux64-gpl-8.1/bin/ffmpeg \
+ && mv /tmp/ffmpeg-*/bin/ffmpeg /usr/local/bin/ffmpeg-vmaf
+
 FROM node:22-bookworm-slim
 WORKDIR /app
 # ffmpeg + Intel VAAPI driver (iHD) for iGPU transcoding. non-free has the
@@ -33,6 +43,8 @@ ENV LIBVA_DRIVER_NAME=iHD
 # adapter-node reads these at runtime. HOST/PORT bind inside the container;
 # ORIGIN tells SvelteKit its public URL (correct redirects + CSRF origin check).
 ENV HOST=0.0.0.0 PORT=3000 ORIGIN=https://films.chrisj.uk
+COPY --from=ffmpeg /usr/local/bin/ffmpeg-vmaf /usr/local/bin/ffmpeg-vmaf
+ENV COMPRESS_FFMPEG=/usr/local/bin/ffmpeg-vmaf
 COPY --from=build /app/build ./build
 EXPOSE 3000
 CMD ["node", "build"]

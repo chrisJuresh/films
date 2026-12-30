@@ -31,9 +31,10 @@ It runs on my home server at **films.chrisj.uk**, behind a Cloudflare Tunnel wit
 
 **Playback**
 
-- **In the browser**: plays the file directly when the codec allows, streams an on-the-fly Intel iGPU (VAAPI) transcode when it doesn't, or builds a one-time seekable SVT-AV1 10-bit copy (HDR sources tone-mapped to SDR) with live encode progress.
-- **In mpv** via the desktop app: streams the untouched original (no lossy re-encode), authenticates through Cloudflare Access automatically, resumes where you left off, and reports the position back so your watched-% stays in sync.
-- **Offline**: "Save to PC" downloads the source file to any folder with resume-after-disconnect (HTTP Range), retry, and app-wide progress.
+- **In the browser**: plays the file directly when the codec allows, and streams an on-the-fly Intel iGPU (VAAPI) transcode when it doesn't and there is no compressed copy yet.
+- **Compressed copies**: every film gets one by itself, as small as it can be while looking and sounding the same (AV1 with its quality checked against the original by VMAF, Opus, all subtitles). A switch in the sidebar decides, per account, whether you watch and save those or the originals.
+- **In mpv** via the desktop app: streams the file as it is, authenticates through Cloudflare Access automatically, resumes where you left off, and reports the position back so your watched-% stays in sync.
+- **Offline**: "Save to PC" downloads the film to any folder with resume-after-disconnect (HTTP Range), retry, and app-wide progress.
 - Playback position is stored per user across all three modes.
 
 ## Architecture
@@ -47,7 +48,7 @@ flowchart LR
 
     subgraph Server["SvelteKit server (Node 22, zero runtime deps)"]
         DB --> APP["adapter-node app"]
-        APP --> FF["ffmpeg<br>VAAPI stream / SVT-AV1 encode"]
+        APP --> FF["ffmpeg<br>VAAPI stream / AV1 copies"]
         APP --> RAD["Radarr v3"]
         APP --> PRO["Prowlarr (more releases)"]
         APP --> QB["qBittorrent (last resort)"]
@@ -106,7 +107,8 @@ That's a working catalogue with typographic posters. Everything else is opt-in v
 | `PROWLARR_URL`, `PROWLARR_API_KEY` | Releases Radarr's own search misses |
 | `QBITTORRENT_URL`, `QBITTORRENT_USER`, `QBITTORRENT_PASS` | Last-resort downloads Radarr won't accept |
 | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | Desktop-app auth (mpv/downloader) through Cloudflare Access |
-| `VAAPI_DEVICE`, `ENCODE_DIR`, `MEDIA_ROOTS`, `RADARR_MEDIA_PREFIX` | iGPU transcoding + media-path mapping |
+| `VAAPI_DEVICE`, `MEDIA_ROOTS`, `RADARR_MEDIA_PREFIX` | iGPU transcoding + media-path mapping |
+| `COMPRESSED_DIR`, `COMPRESSED_RESERVE_GB`, `COMPRESS_FFMPEG`, `COMPRESS=0` | Compressed copies: where they go, how much disk to leave free, an ffmpeg with libvmaf, or none at all |
 
 Playback features additionally need `ffmpeg`/`ffprobe` on the server (the production image ships them with the Intel VAAPI driver).
 
@@ -139,7 +141,7 @@ Personal project, in active development (December 2026). Built for one homelab, 
   the catalogue runs at **[demo.films.chrisj.uk](https://demo.films.chrisj.uk)** —
   same ranking, search, facets and per-visitor lists, without the home-server
   integrations (see [`deploy/README.md`](deploy/README.md#public-demo)).
-- In-browser streaming of non-web codecs is a live transcode: instant, but with limited seeking until a one-time encoded copy is made.
+- In-browser streaming of non-web codecs is a live transcode: instant, but with limited seeking until the film's compressed copy is made.
 - mpv position sync captures where you stopped (via mpv's watch-later file on quit); continuous in-playback polling over mpv's IPC socket is a noted follow-up.
 - The download pipeline assumes an existing Radarr (and optionally Prowlarr/qBittorrent) install; this app orchestrates your own tools rather than replacing them.
 
