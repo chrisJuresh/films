@@ -56,6 +56,23 @@ export function fileSize(bytes) {
   return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
 }
 
+/* ---- folders on the PC (desktop app), as Windows, macOS or Linux paths ---- */
+const trimSlash = (path) => path.replace(/(?<=.)[\\/]+$/, '');
+export const parentFolder = (path) => trimSlash(String(path || '').replace(/[^\\/]*$/, ''));
+export const sameFolder = (a, b) => trimSlash(a || '') === trimSlash(b || '');
+/** Films saved without choosing a folder are in the app's cache, named after its identifier. */
+export const inAppFolder = (path) => /[\\/]uk\.chrisj\.films\.desktop[\\/]/.test(path || '');
+
+/** "D:\Films" -> "Films on D:", "D:\" -> "D:", "/mnt/big/films" -> "films" */
+export function folderName(path) {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  const name = parts.at(-1) || path;
+  return parts.length > 1 && /^[a-z]:$/i.test(parts[0]) ? `${name} on ${parts[0].toUpperCase()}` : name;
+}
+
+/** The folders to offer again, latest first. */
+export const withFolder = (folders, dir) => [dir, ...folders.filter((f) => !sameFolder(f, dir))].slice(0, 5);
+
 /** 4210 -> "1h 10m left" */
 export function timeLeft(seconds) {
   if (!(seconds > 0)) return '';
