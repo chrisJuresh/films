@@ -7,7 +7,7 @@
   import { api } from '$lib/api.js';
   import { confirmAction, toast } from '$lib/stores.js';
   import { displayTitle, fileSize, folderName, inAppFolder, parentFolder, resumeFrom, sameFolder } from '$lib/util.js';
-  import { cancelSave, chooseSaveFolder, isApp, lastPlayed, modern, moveItems, openSaveFolder, playInApp, recentFolders, refreshSaves, removeSave, saveFolder, saves, saveToPc, setSaveFolder, showInFolder } from '$lib/desktop.js';
+  import { cancelSave, chooseSaveFolder, hasMpv, isApp, lastPlayed, modern, moveItems, openSaveFolder, playInApp, recentFolders, refreshSaves, removeSave, saveFolder, saves, saveToPc, setSaveFolder, shares, showInFolder } from '$lib/desktop.js';
 
   let { data } = $props();
   let findPosters = $derived(!!data.meta.tmdb);
@@ -170,8 +170,10 @@
           {#each local as s (s.id)}
             <FilmRow id={s.id} film={s.film} fallback={s.title} {findPosters} note={describe(s)} warn={s.state === 'failed'}
                      progress={s.state === 'saving' || s.state === 'moving' ? s.pct || null : undefined}>
-              {#if s.state === 'saved'}
+              {#if s.state === 'saved' || (s.state === 'saving' && $shares && $hasMpv)}
                 <button class="btn small" onclick={() => playInApp(s.film || { id_tspdt: s.id, title: s.title || 'Film' }, { resume: s.film ? resumeFrom(s.film.position, s.film.length_min, s.film.duration) : 0 })}><Icon name="play" size={13} /> Watch</button>
+              {/if}
+              {#if s.state === 'saved'}
                 <Menu label="More" icon="more" triggerClass="btn small quiet" align="right" items={[
                   { label: 'Show in folder', icon: 'folder', act: () => showInFolder(s.path) },
                   ...moveItems(s.id, s.path, $recentFolders),

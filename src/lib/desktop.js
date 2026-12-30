@@ -81,14 +81,20 @@ export async function chooseSaveFolder() {
 let _auth;
 const auth = () => (_auth ??= api('/api/app-auth').catch(() => { _auth = undefined; return {}; }));
 // They aren't signed in as anyone, so the link says which file this person wants.
-async function sourceUrl(id) {
+async function sourceOf(id) {
   let which = '';
   if (get(compressedOnly)) {
     const now = await api(`/api/library/${id}`).catch(() => null);
     which = now?.copy?.state === 'done' || now?.state === 'unreachable' ? '?copy=1' : '?copy=soon';
   }
-  return new URL(`/api/source/${id}${which}`, location.origin).href;
+  return { url: new URL(`/api/source/${id}${which}`, location.origin).href, file: which === '?copy=1' ? 'copy' : 'original' };
 }
+/** How the file's size is spread over the film, so the app can tell how far ahead to get before
+ *  playing. Without it the app assumes it's even, so it isn't worth a long wait. */
+const profileOf = (id, file) => Promise.race([
+  api(`/api/stream/${id}?about=${file}`).then((about) => about.profile || null).catch(() => null),
+  new Promise((done) => setTimeout(done, 3000, null))
+]);
 
 /** Save a film in the usual folder, or just this one in `dir` ('' for the app's own folder). */
 export async function saveToPc(film, dir) {
@@ -99,7 +105,7 @@ export async function saveToPc(film, dir) {
     if (movePart && get(modern)) await dropPartElsewhere(id, dir);
     const { cfId, cfSecret } = await auth();
     const path = await invoke('download_to_pc', {
-      url: await sourceUrl(id), id, ext: 'mkv', dest: (dir ?? get(saveFolder)) || null, movePart, cfId, cfSecret,
+      url: (await sourceOf(id)).url, id, ext: 'mkv', dest: (dir ?? get(saveFolder)) || null, movePart, cfId, cfSecret,
       title: film.year ? `${title} (${film.year})` : title
     });
     setSave(id, { state: 'saved', path, error: null });
@@ -122,7 +128,9 @@ export async function saveElsewhere(film) {
   const dir = await pickFolder();
   if (dir) saveToPc(film, dir);
 }
-export const cancelSave = (id) => invoke('cancel_download', { id }).catch((e) => toast(`Couldn’t stop it: ${reason(e)}`, 'error'));
+export const cancelSave = (id) => invoke('cancel_download', { id })
+  .then((playing) => { if (playing) toast('No longer saving this film. It goes on playing.'); })
+  .catch((e) => toast(`Couldn’t stop it: ${reason(e)}`, 'error'));
 /** Delete a saved film, after asking. Anything half-saved goes without a question. */
 export async function removeSave(id, title) {
   const whole = get(saves)[id]?.state === 'saved';
@@ -177,17 +185,22 @@ export function openSaveFolder() {
 
 /* ---- playing ---- */
 export const hasMpv = writable(true);                // until we know otherwise
+export const shares = writable(false);               // watching and saving a film is one download (app 0.4)
 /** Play in mpv (or the PC's default player), from the saved copy when there is one. */
 export async function playInApp(film, { player = get(hasMpv) ? 'mpv' : 'default', resume = 0 } = {}) {
   const saved = get(saves)[film.id_tspdt];
   const local = saved?.state === 'saved' && saved.path;
+  toast(`Opening in ${player === 'mpv' ? 'mpv' : 'your default player'}…`, 'ok');
   try {
-    const { cfId, cfSecret } = local ? {} : await auth();
-    const used = await invoke('open_in_player', {
-      url: local || await sourceUrl(film.id_tspdt), title: displayTitle(film.title), prefer: player,
-      filmId: film.id_tspdt, resume, cfId, cfSecret
+    let source = { url: local }, signIn = {}, profile = null;
+    if (!local) {
+      source = await sourceOf(film.id_tspdt);
+      [signIn, profile] = await Promise.all([auth(), get(shares) ? profileOf(film.id_tspdt, source.file) : null]);
+    }
+    await invoke('open_in_player', {
+      url: source.url, title: displayTitle(film.title), prefer: player, filmId: film.id_tspdt, resume, profile,
+      cfId: signIn.cfId, cfSecret: signIn.cfSecret
     });
-    toast(`Opening in ${used}…`, 'ok');
   } catch (e) { toast(reason(e), 'error'); }
 }
 
@@ -199,7 +212,7 @@ let started = false;
 export function startDesktop() {
   if (!isApp || started) return;
   started = true;
-  invoke('player_info').then((p) => hasMpv.set(!!p?.mpv)).catch(() => {});
+  invoke('player_info').then((p) => { hasMpv.set(!!p?.mpv); shares.set(!!p?.shares); }).catch(() => {});
   Promise.all([invoke('check_update').then((v) => appVersion.set(v)), refreshSaves()]).then(nameSaves).catch(() => {});
   const percent = (d) => (d.total ? Math.round((d.received / d.total) * 100) : 0);
   tauri.event?.listen('films-download-progress', ({ payload: d }) => {
@@ -214,6 +227,7 @@ export function startDesktop() {
     if (d && !d.done && !d.error) setSave(d.id, { state: 'moving', pct: percent(d) });
   });
   tauri.event?.listen('mpv-progress', async ({ payload: d }) => {
+    refreshSaves();                                  // watching a half-saved film gets more of it
     if (!d?.id || !(d.finished || d.position > 0)) return;
     try {
       if (d.finished) await api(`/api/playback/${d.id}`, { method: 'DELETE' });
