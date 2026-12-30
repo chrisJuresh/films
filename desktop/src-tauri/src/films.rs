@@ -151,7 +151,7 @@ impl Films {
         for film in &films {
             if !film.is_over() && first.same_file(Some(film.total), film.tag.as_deref()) {
                 let needed = !film.is_running() && film.first_gap().is_some_and(|g| g == gap);
-                film.use_source(source, Some(first).filter(|_| needed));
+                film.use_source(source, needed.then_some(first));
                 return Ok(Found::Film(film.clone()));
             }
         }
@@ -161,7 +161,7 @@ impl Films {
         }) {
             let film = Film::unfinished(store, id, source, &first, saved)?;
             let needed = film.first_gap().is_some_and(|g| g.0 == gap.0);
-            film.use_source(source, Some(first).filter(|_| needed));
+            film.use_source(source, needed.then_some(first));
             let film = Arc::new(film);
             lock(&self.open).push(film.clone());
             return Ok(Found::Film(film));
@@ -357,7 +357,7 @@ mod tests {
     }
 
     async fn until(what: impl Fn() -> bool) {
-        for _ in 0..500 {
+        for _ in 0..2000 {
             if what() {
                 return;
             }

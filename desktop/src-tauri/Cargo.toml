@@ -1,6 +1,6 @@
 [package]
 name = "films-desktop"
-version = "0.3.3"
+version = "0.4.0"
 description = "Film Index desktop"
 edition = "2021"
 
