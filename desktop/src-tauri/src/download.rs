@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -93,8 +93,8 @@ struct DownloadProgress {
 }
 
 /// Save a film to this PC and return its path. Continues an interrupted save
-/// where it left off, in the folder it was in. Emits `films-download-progress`,
-/// always ending with `done: true` (and `error` if it failed).
+/// where it left off: in the folder it was in, or with `move_part` in `dest`, taking
+/// what was already downloaded along. Emits `films-download-progress`, always ending with `done: true` (and `error` if it failed).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // the names are the site's API
 pub async fn download_to_pc(
@@ -105,6 +105,7 @@ pub async fn download_to_pc(
     ext: Option<String>,
     dest: Option<String>,
     title: Option<String>,
+    move_part: Option<bool>,
     cf_id: Option<String>,
     cf_secret: Option<String>,
 ) -> Result<String, String> {
@@ -135,7 +136,12 @@ pub async fn download_to_pc(
             .filter(|d| !d.trim().is_empty())
             .map_or_else(|| store.cache.clone(), PathBuf::from);
         let source = Source::new(url, auth_headers(&window, cf_id, cf_secret)?)?;
-        let wanted = Wanted { dir, title, ext };
+        let wanted = Wanted {
+            dir,
+            title,
+            ext,
+            move_part: move_part.unwrap_or(false),
+        };
         save(&store, id, wanted, source, cancel, &mut report).await
     }
     .await;
@@ -214,6 +220,8 @@ struct Wanted {
     dir: PathBuf,
     title: Option<String>,
     ext: Option<String>,
+    /// Bring an unfinished save to `dir` instead of finishing it where it is.
+    move_part: bool,
 }
 
 impl Wanted {
@@ -261,11 +269,29 @@ async fn save(
         }
     }
 
-    let part = match store.find_part(id) {
-        Some(part) => part,
-        None => fs::create_dir_all(&wanted.dir)
+    let reserve = || {
+        fs::create_dir_all(&wanted.dir)
             .and_then(|()| reserve_part(&wanted.path(id)))
-            .map_err(|e| format!("Couldn't save to {}: {e}", wanted.dir.display()))?,
+            .map_err(|e| format!("Couldn't save to {}: {e}", wanted.dir.display()))
+    };
+    let part = match store.find_part(id) {
+        Some(part)
+            if wanted.move_part && !part.parent().is_some_and(|d| same_dir(d, &wanted.dir)) =>
+        {
+            let target = reserve()?;
+            match move_part(store, id, &part, &target, &mut cancel, report).await {
+                Ok(()) => target,
+                Err(stop) => {
+                    let _ = fs::remove_file(&target);
+                    return match stop {
+                        Stop::Cancelled => cancelled(store, id),
+                        Stop::Retry(error) | Stop::Fail(error) => Err(error),
+                    };
+                }
+            }
+        }
+        Some(part) => part,
+        None => reserve()?,
     };
     store.update(id, |save| {
         let part = Some(text(&part));
@@ -315,6 +341,64 @@ async fn save(
         (save.part, save.total) = (None, None);
     })?;
     Ok(text(&path))
+}
+
+/// Move an unfinished save over the empty file `target`. If that fails, the old part
+/// is still there and still the registered one.
+async fn move_part(
+    store: &Store,
+    id: i64,
+    part: &Path,
+    target: &Path,
+    cancel: &mut watch::Receiver<bool>,
+    report: Report<'_>,
+) -> Result<(), Stop> {
+    let register = || {
+        store
+            .update(id, |save| {
+                save.part = Some(target.to_string_lossy().into_owned())
+            })
+            .map_err(Stop::Fail)
+    };
+    // Within one drive a rename is instant; otherwise copy, then remove the old part.
+    if fs::rename(part, target).is_ok() {
+        return register().inspect_err(|_| {
+            let _ = fs::rename(target, part);
+        });
+    }
+    let move_error =
+        |e: std::io::Error| Stop::Fail(format!("Couldn't move what's already saved: {e}"));
+    let total = store.entry(id).total.unwrap_or(0);
+    let mut reader = File::open(part).map_err(move_error)?;
+    let mut writer = open_part(target, 0).map_err(move_error)?;
+    let mut buffer = vec![0; 4 * 1024 * 1024];
+    let (mut copied, mut reported) = (0, 0);
+    loop {
+        let n = reader.read(&mut buffer).map_err(move_error)?;
+        if n == 0 {
+            break;
+        }
+        writer.write_all(&buffer[..n]).map_err(move_error)?;
+        copied += n as u64;
+        if copied - reported > 8_000_000 {
+            reported = copied;
+            report(copied, total);
+        }
+        tokio::task::yield_now().await; // let other saves, and cancelling, have a turn
+        if *cancel.borrow() {
+            return Err(Stop::Cancelled);
+        }
+    }
+    writer.sync_all().map_err(move_error)?;
+    drop((reader, writer));
+    if file_size(target) != file_size(part) {
+        return Err(Stop::Fail(
+            "Couldn't move what's already saved: the copy came out a different size".to_string(),
+        ));
+    }
+    register()?;
+    let _ = fs::remove_file(part);
+    Ok(())
 }
 
 /// Keep the part to resume from, unless nothing was downloaded.
@@ -521,6 +605,7 @@ mod tests {
                 dir: PathBuf::new(),
                 title: title.map(Into::into),
                 ext: ext.map(Into::into),
+                move_part: false,
             };
             wanted.path(-3).to_string_lossy().into_owned()
         };
@@ -557,13 +642,23 @@ mod tests {
         /// Save film 1 from a server that gives these responses, one per request.
         /// Returns the outcome and the Range header of each request.
         async fn save(&self, responses: Vec<String>) -> (Outcome, Vec<Option<String>>) {
+            self.save_to(self.dir.path("films"), false, responses).await
+        }
+
+        async fn save_to(
+            &self,
+            dir: PathBuf,
+            move_part: bool,
+            responses: Vec<String>,
+        ) -> (Outcome, Vec<Option<String>>) {
             let (url, requests) = serve(responses);
             let mut source = Source::new(url, HeaderMap::new()).unwrap();
             source.backoff = Duration::from_millis(1);
             let wanted = Wanted {
-                dir: self.dir.path("films"),
+                dir,
                 title: Some("Ran: 1985".into()),
                 ext: Some("mkv".into()),
+                move_part,
             };
             let (_cancel, cancelled) = watch::channel(false);
             let outcome = save(&self.store, 1, wanted, source, cancelled, &mut |_, _| {}).await;
@@ -621,6 +716,58 @@ mod tests {
             t.dir.path("Old name.mkv").to_string_lossy()
         );
         assert!(!t.dir.path("films").exists());
+    }
+
+    /// Another folder: on another drive if FILMS_TEST_OTHER_DRIVE names a folder there.
+    fn elsewhere(t: &Setup) -> (PathBuf, Option<TempDir>) {
+        match std::env::var_os("FILMS_TEST_OTHER_DRIVE") {
+            Some(root) => {
+                let dir = TempDir::new_in(Path::new(&root));
+                (dir.path("films"), Some(dir))
+            }
+            None => (t.dir.path("elsewhere"), None),
+        }
+    }
+
+    #[tokio::test]
+    async fn carries_on_in_another_folder() {
+        let t = Setup::new();
+        let (dir, _other_drive) = elsewhere(&t);
+        let part = t.interrupted("abcd", Some(10));
+        let (outcome, ranges) = t
+            .save_to(dir.clone(), true, vec![partial("efghij", "4-9/10")])
+            .await;
+        let path = dir.join("Ran - 1985.mkv");
+        assert_eq!(outcome.unwrap(), path.to_string_lossy());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "abcdefghij");
+        assert_eq!(ranges, [Some("bytes=4-".to_string())]);
+        assert!(!part.exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no part left");
+    }
+
+    #[tokio::test]
+    async fn an_interruption_after_moving_keeps_the_moved_part() {
+        let t = Setup::new();
+        let (dir, _other_drive) = elsewhere(&t);
+        let part = t.interrupted("abcd", Some(10));
+        let gone = "HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n".to_string();
+        assert!(t.save_to(dir.clone(), true, vec![gone]).await.0.is_err());
+        let moved = t.store.find_part(1).unwrap();
+        assert_eq!(moved, dir.join("Ran - 1985.mkv.part"));
+        assert_eq!(fs::read_to_string(&moved).unwrap(), "abcd");
+        assert_eq!(t.store.entry(1).total, Some(10));
+        assert!(!part.exists());
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_cannot_be_used_leaves_the_part_alone() {
+        let t = Setup::new();
+        let part = t.interrupted("abcd", Some(10));
+        fs::write(t.dir.path("a file"), "").unwrap();
+        let (outcome, ranges) = t.save_to(t.dir.path("a file"), true, vec![]).await;
+        assert!(outcome.is_err() && ranges.is_empty());
+        assert_eq!(t.store.find_part(1), Some(part.clone()));
+        assert_eq!(fs::read_to_string(&part).unwrap(), "abcd");
     }
 
     #[tokio::test]
@@ -689,6 +836,7 @@ mod tests {
             dir: t.dir.path("films"),
             title: None,
             ext: None,
+            move_part: false,
         };
         let (cancel, cancelled) = watch::channel(false);
         let mut report = |_, _| {

@@ -40,7 +40,7 @@ export async function refreshSaves() {
   if (!files) return;
   saves.update((all) => {
     const next = {};
-    for (const f of files) next[f.id] = { state: f.complete === false ? 'partial' : 'saved', path: f.path, size: f.size, title: f.title || null };
+    for (const f of files) next[f.id] = { state: f.complete === false ? 'partial' : 'saved', path: f.path, size: f.size, title: f.title || null, movable: !!f.movable };
     for (const [id, s] of Object.entries(all)) {
       if (s.state === 'saving' || s.state === 'moving' || (s.state === 'failed' && next[id]?.state !== 'saved')) next[id] = s;
     }
@@ -87,10 +87,11 @@ export async function saveToPc(film, dir) {
   const id = film.id_tspdt, title = displayTitle(film.title);
   setSave(id, { state: 'saving', pct: 0, error: null, title });
   try {
-    if (dir !== undefined && get(modern)) await dropPartElsewhere(id, dir);
+    const movePart = dir !== undefined;
+    if (movePart && get(modern)) await dropPartElsewhere(id, dir);
     const { cfId, cfSecret } = await auth();
     const path = await invoke('download_to_pc', {
-      url: sourceUrl(id), id, ext: 'mkv', dest: (dir ?? get(saveFolder)) || null, cfId, cfSecret,
+      url: sourceUrl(id), id, ext: 'mkv', dest: (dir ?? get(saveFolder)) || null, movePart, cfId, cfSecret,
       title: film.year ? `${title} (${film.year})` : title
     });
     setSave(id, { state: 'saved', path, error: null });
@@ -103,10 +104,11 @@ export async function saveToPc(film, dir) {
     toast(`Couldn’t save “${title}”: ${reason(e)}`, 'error');
   }
 }
-/** An unfinished save always carries on where it is, so for another folder it has to start again. */
+/** Newer apps bring an unfinished save along to another folder (`movable`). Older ones always
+ *  carry on where it is, so there it has to start again. */
 async function dropPartElsewhere(id, dir) {
   const part = (await invoke('local_downloads')).find((f) => f.id === id && f.complete === false);
-  if (part && !(dir ? sameFolder(parentFolder(part.path), dir) : inAppFolder(part.path))) await invoke('cancel_download', { id });
+  if (part && !part.movable && !(dir ? sameFolder(parentFolder(part.path), dir) : inAppFolder(part.path))) await invoke('cancel_download', { id });
 }
 export async function saveElsewhere(film) {
   const dir = await pickFolder();
