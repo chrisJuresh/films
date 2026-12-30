@@ -1,0 +1,23 @@
+# Once an app declares permissions, a command not listed here is blocked, on the
+# local page as well as on the site. capabilities/default.json grants this to both.
+
+[[permission]]
+identifier = "allow-films"
+description = "Every command the Film Index app adds."
+commands.allow = [
+  "player_info",
+  "open_in_player",
+  "open_external",
+  "check_update",
+  "site_reachable",
+  "local_file",
+  "local_downloads",
+  "name_local_files",
+  "reveal_file",
+  "open_downloads_dir",
+  "pick_folder",
+  "move_local_file",
+  "delete_local_file",
+  "download_to_pc",
+  "cancel_download",
+]

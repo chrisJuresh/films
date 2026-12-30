@@ -1,10 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Let the films.chrisj.uk window call the native player commands.",
+  "description": "Let the start page (local) and films.chrisj.uk (remote) call the app's commands.",
   "windows": ["main"],
+  "local": true,
   "remote": {
     "urls": ["https://films.chrisj.uk"]
   },
-  "permissions": ["core:default", "core:event:default", "dialog:default", "allow-open-in-player", "allow-player-info", "allow-check-update", "allow-local-file", "allow-local-downloads", "allow-reveal-file", "allow-open-downloads-dir", "allow-pick-folder", "allow-move-local-file", "allow-download-to-pc"]
+  "permissions": ["core:default", "dialog:default", "allow-films"]
 }

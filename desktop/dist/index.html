@@ -1,7 +1,153 @@
 <!doctype html>
+<html lang="en">
+<head>
 <meta charset="utf-8" />
-<meta http-equiv="refresh" content="0; url=https://films.chrisj.uk" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Film Index</title>
-<body style="background:#111;color:#eee;font-family:system-ui,sans-serif;display:grid;place-items:center;height:100vh;margin:0">
-  <a href="https://films.chrisj.uk" style="color:#8ab4f8">Opening Film Index…</a>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0c10; --surface: #14161c; --border: rgba(255, 255, 255, .08);
+    --text: #edeef2; --muted: #969cab; --accent: #e6b450;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html { background: var(--bg); }
+  body {
+    min-height: 100vh; padding: 48px 24px; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 28px;
+    color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    -webkit-user-select: none; user-select: none; cursor: default;
+  }
+  [hidden] { display: none !important; }
+
+  .wordmark { font-weight: 700; letter-spacing: .2em; margin-right: -.2em; }
+  .bar { width: 120px; height: 2px; border-radius: 1px; overflow: hidden; background: var(--border); }
+  .bar::after {
+    content: ""; display: block; width: 40%; height: 100%; background: var(--accent);
+    animation: slide 1.4s ease-in-out infinite alternate;
+  }
+  @keyframes slide { to { transform: translateX(150%); } }
+  @media (prefers-reduced-motion: reduce) { .bar::after { animation: none; width: 100%; opacity: .5; } }
+
+  #offline { width: 100%; max-width: 620px; }
+  #offline .wordmark { font-size: 13px; color: var(--muted); }
+  h1, h2 { font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; font-weight: 600; line-height: 1.2; }
+  h1 { font-size: 34px; margin: 18px 0 8px; }
+  h2 { font-size: 20px; margin: 36px 0 12px; }
+  p { color: var(--muted); }
+  .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin-top: 20px; }
+  /* Room for one line, so a message appearing moves nothing. */
+  #status { min-height: 1.5em; margin-top: 12px; font-size: 13px; }
+
+  button {
+    font: inherit; font-weight: 600; color: var(--text); background: transparent; cursor: pointer;
+    border: 1px solid var(--border); border-radius: 8px; padding: 7px 16px; white-space: nowrap;
+  }
+  button:hover { border-color: rgba(255, 255, 255, .2); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+  button.primary:hover { filter: brightness(1.08); }
+  button.link { border: 0; padding: 7px 0; font-weight: 400; color: var(--muted); }
+  button.link:hover { color: var(--text); }
+
+  ul { list-style: none; padding: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+  li { display: flex; align-items: center; gap: 16px; padding: 12px 12px 12px 16px; }
+  li + li { border-top: 1px solid var(--border); }
+  .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .size { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+</style>
+</head>
+<body>
+  <div id="splash" class="wordmark" role="status" aria-label="Opening Film Index">FILM INDEX</div>
+  <div id="bar" class="bar" aria-hidden="true"></div>
+
+  <main id="offline" hidden>
+    <div class="wordmark">FILM INDEX</div>
+    <h1>Can't reach Film Index</h1>
+    <p>The site or your internet connection is down. It opens by itself once it's back.</p>
+    <div class="actions">
+      <button id="retry" class="primary" type="button">Try again</button>
+      <button id="anyway" class="link" type="button">Open the site anyway</button>
+    </div>
+    <p id="status" role="status"></p>
+    <h2>Saved on this PC</h2>
+    <ul id="films" hidden></ul>
+    <p id="none" hidden>Nothing yet. Films you save with "Save to PC" can be played from here.</p>
+  </main>
+
+<script>
+  const SITE = 'https://films.chrisj.uk';
+  const RETRY_MS = 10000;
+  const $ = (id) => document.getElementById(id);
+  const invoke = window.__TAURI__?.core?.invoke;
+  const openSite = () => location.replace(SITE);
+
+  let timer, checking = false;
+
+  async function check(byHand) {
+    if (checking) return;
+    checking = true;
+    clearTimeout(timer);
+    if (byHand) { $('status').textContent = 'Trying…'; showFilms(); }
+    const up = await invoke('site_reachable').catch(() => false);
+    if (up) return openSite();
+    checking = false;
+    if ($('offline').hidden) {
+      await showFilms();
+      $('splash').hidden = $('bar').hidden = true;
+      $('offline').hidden = false;
+    }
+    if (byHand) $('status').textContent = 'Still no answer.';
+    timer = setTimeout(check, RETRY_MS);
+  }
+
+  const fileSize = (n) => (n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : Math.round(n / 1e6) + ' MB');
+
+  let shown;
+  async function showFilms() {
+    const films = (await invoke('local_downloads').catch(() => []))
+      .filter((f) => f.complete)
+      .map((f) => ({ ...f, name: f.title || 'Film ' + f.id }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const now = JSON.stringify(films);
+    if (now === shown) return;   // leave the list, and keyboard focus, alone
+    shown = now;
+    $('films').replaceChildren(...films.map(row));
+    $('films').hidden = !films.length;
+    $('none').hidden = !!films.length;
+  }
+
+  function row(film) {
+    const el = (tag, className, text) => Object.assign(document.createElement(tag), { className, textContent: text });
+    const li = document.createElement('li');
+    const name = el('span', 'name', film.name);
+    name.title = film.path;
+    const play = el('button', '', 'Watch');
+    play.type = 'button';
+    play.setAttribute('aria-label', 'Watch ' + film.name);
+    play.onclick = () => playFilm(film);
+    li.append(name, el('span', 'size', fileSize(film.size)), play);
+    return li;
+  }
+
+  async function playFilm(film) {
+    $('status').textContent = `Opening ${film.name}…`;
+    try {
+      const { mpv } = await invoke('player_info');
+      await invoke('open_in_player', { url: film.path, title: film.name, filmId: film.id, prefer: mpv ? 'mpv' : 'default' });
+    } catch (e) {
+      $('status').textContent = String(e);
+    }
+  }
+
+  if (invoke) {
+    $('retry').onclick = () => check(true);
+    $('anyway').onclick = openSite;
+    addEventListener('online', () => check());
+    check();
+  } else {
+    openSite();   // not in the app
+  }
+</script>
 </body>
+</html>
