@@ -1,0 +1,108 @@
+// Wires downloads.js to this server's configuration, for the routes to use.
+import { env } from '$env/dynamic/private';
+import { displayTitle } from '../util.js';
+import { createRadarr } from './radarrClient.js';
+import { createProwlarr } from './prowlarrClient.js';
+import { createQb } from './qbittorrentClient.js';
+import { createDownloads, DownloadError } from './downloads.js';
+import { getFilmBasic, isTv, syncFilmDownloads } from './db.js';
+
+const baseUrl = (raw) => {
+  try {
+    const url = new URL(String(raw || '').trim().replace(/\/*$/, '/'));
+    return /^https?:$/.test(url.protocol) ? url : null;
+  } catch { return null; }
+};
+const text = (v) => String(v || '').trim();
+
+let _downloads;                                      // undefined = not built yet, null = not configured
+function downloads() {
+  if (_downloads !== undefined) return _downloads;
+  const radarr = { baseUrl: baseUrl(env.RADARR_URL), apiKey: text(env.RADARR_API_KEY),
+    rootFolderPath: text(env.RADARR_ROOT_FOLDER), qualityProfileId: Number(env.RADARR_QUALITY_PROFILE_ID) };
+  if (!radarr.baseUrl || !radarr.apiKey || !radarr.rootFolderPath || !(radarr.qualityProfileId > 0)) return (_downloads = null);
+  const prowlarr = { baseUrl: baseUrl(env.PROWLARR_URL), apiKey: text(env.PROWLARR_API_KEY) };
+  const qb = { baseUrl: baseUrl(env.QBITTORRENT_URL), username: text(env.QBITTORRENT_USER), password: env.QBITTORRENT_PASS ?? '' };
+  _downloads = createDownloads({
+    radarr: createRadarr(radarr),
+    prowlarr: prowlarr.baseUrl && prowlarr.apiKey ? createProwlarr(prowlarr) : null,
+    qb: qb.baseUrl && qb.username ? createQb(qb) : null
+  });
+  if (qb.baseUrl && qb.username) setInterval(_downloads.importFinished, 30_000).unref();
+  setTimeout(lookAgain, 2 * 60_000).unref();
+  setInterval(lookAgain, 20 * 60_000).unref();
+  return _downloads;
+}
+
+export const downloadsConfigured = () => !!downloads();
+
+const target = (film) => ({ id: film.id_tspdt, imdbId: film.imdb_id, tmdbId: isTv(film.title) ? null : film.tmdb_id, title: displayTitle(film.title), year: film.year });
+function configured() {
+  const d = downloads();
+  if (!d) throw new DownloadError('Downloads aren’t set up on this server.', 503);
+  return d;
+}
+
+export async function filmStatus(film) {
+  if (!downloads()) return { state: 'off' };
+  return downloads().status(target(film));
+}
+export function startDownload(film) {
+  configured();
+  _looked.set(film.id_tspdt, Date.now());
+  configured().start(target(film))?.then(() => refreshLibrary(0));
+}
+
+// "It'll download by itself": Radarr watches for new releases, but only ones whose
+// title it can read. So look again ourselves, one film at a time and at most twice
+// a day each, starting with any whose search was cut short by a restart.
+const _looked = new Map();                           // id_tspdt -> when
+let _waiting = [];                                   // newest first
+async function lookAgain() {
+  await refreshLibrary(60_000);
+  const last = (f) => _looked.get(f.id_tspdt) || 0;
+  const next = [..._waiting].sort((a, b) => last(a) - last(b))[0];
+  if (!next || Date.now() - last(next) < 12 * 3600_000) return;
+  _looked.set(next.id_tspdt, Date.now());
+  downloads().start(target(getFilmBasic(next.id_tspdt)), { background: true })?.then(() => refreshLibrary(0));
+}
+
+export async function cancelDownload(film) {
+  await configured().cancel(target(film));
+  await refreshLibrary(0);
+}
+export const searchingFilms = () => downloads()?.searching() ?? [];
+export const findReleases = (film) => configured().releases(target(film));
+export async function chooseRelease(film, guid) {
+  await configured().choose(target(film), guid);
+  await refreshLibrary(0);
+}
+export const filmTorrents = (film) => configured().torrents(target(film));
+export const torrentFile = (hash) => createQb({ baseUrl: baseUrl(env.QBITTORRENT_URL), username: text(env.QBITTORRENT_USER), password: env.QBITTORRENT_PASS ?? '' }).export(hash);
+
+// Path + codecs of a film's file. Players ask for it on every seek, so remember it briefly.
+const _files = new Map();
+export async function libraryFile(film) {
+  const hit = _files.get(film.id_tspdt);
+  if (hit && Date.now() - hit.at < 60_000) return hit.file;
+  const s = await filmStatus(film);
+  const file = s.state === 'ready' && s.file.path ? s.file : null;
+  if (file) _files.set(film.id_tspdt, { file, at: Date.now() });
+  return file;
+}
+
+// Radarr's view of the whole library, copied into film_download so the catalogue
+// can filter and badge by it. Failures keep the previous copy.
+let _refreshed = 0, _refreshing = null;
+export function refreshLibrary(maxAgeMs = 45_000) {
+  if (!downloads() || Date.now() - _refreshed < maxAgeMs) return Promise.resolve();
+  if (_refreshing && maxAgeMs === 0) return _refreshing.then(() => refreshLibrary(0));   // that one may predate the change
+  _refreshing ??= downloads().library()
+    .then((films) => {
+      _waiting = syncFilmDownloads(films).filter((f) => f.state === 'wanted').sort((a, b) => String(b.added).localeCompare(String(a.added)));
+      _refreshed = Date.now();
+    })
+    .catch(() => { _refreshed = Date.now(); })
+    .finally(() => { _refreshing = null; });
+  return _refreshing;
+}

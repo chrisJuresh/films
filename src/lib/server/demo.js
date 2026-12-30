@@ -57,16 +57,13 @@ export function demoUser(cookies) {
  * there is nothing to be forbidden.
  */
 const OFF_IN_DEMO = [
-  '/api/radarr',        // add/search/grab/cancel in Radarr
-  '/api/grab-links',    // .torrent / magnet for a library file
-  '/api/encode',        // iGPU SVT-AV1 encode jobs
-  '/api/file',          // download the library file
-  '/api/source',        // stream the untouched original (mpv)
-  '/api/stream',        // in-browser VAAPI transcode
-  '/api/watch',         // browser-playability probe
+  '/api/library',       // find, download, cancel; torrents; browser copies
+  '/api/file',          // save the library file
+  '/api/source',        // the untouched original (mpv)
+  '/api/stream',        // the in-browser player
   '/api/playback',      // resume positions (nothing plays here)
   '/api/app-auth',      // hands the desktop app a CF Access service token
-  '/downloads'          // the download tracker page
+  '/downloads'          // the downloads page
 ];
 
 /**
@@ -81,15 +78,14 @@ const OFF_IN_DEMO = [
 const READ_ONLY_IN_DEMO = ['/api/manual-films'];
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
-const covers = (prefixes, pathname) =>
-  prefixes.some((p) => pathname === p || pathname.startsWith(p + '/'));
+const covers = (prefixes, route) => prefixes.some((p) => route === p || route.startsWith(p + '/'));
 
 /** The refusal this request earns in demo mode, or null to let it through. */
-export function demoRefusal(pathname, method) {
-  if (covers(OFF_IN_DEMO, pathname)) {
+export function demoRefusal(route, method) {
+  if (covers(OFF_IN_DEMO, route)) {
     return { status: 404, message: 'Not available in the demo' };
   }
-  if (covers(READ_ONLY_IN_DEMO, pathname) && !READ_METHODS.has(method)) {
+  if (covers(READ_ONLY_IN_DEMO, route) && !READ_METHODS.has(method)) {
     return {
       status: 403,
       message: 'The demo is read-only: a new film would join the catalogue every visitor sees.'

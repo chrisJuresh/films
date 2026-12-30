@@ -1,13 +1,13 @@
-import { counts, getFacets, downloadCounts } from '$lib/server/db.js';
+import { counts, downloadCounts } from '$lib/server/db.js';
+import { getFacets } from '$lib/server/catalogue.js';
 import { metaProviders } from '$lib/server/meta.js';
-import { refreshDownloadState } from '$lib/server/radarr.js';
+import { downloadsConfigured, refreshLibrary } from '$lib/server/library.js';
 import { GITHUB_URL } from '$lib/server/demo.js';
 
-export function load({ locals }) {
+export function load({ locals, depends }) {
+  depends('app:library');                              // re-run when a download starts, stops or lands
   const demo = !!locals.demo;
-  // Radarr only exists on the home server, and the demo has no download UI to
-  // feed — so skip the poll entirely rather than letting it fail quietly.
-  if (!demo) refreshDownloadState();
+  if (!demo) refreshLibrary();                       // in the background; this page shows the last copy
   return {
     counts: counts(locals.user),
     meta: metaProviders(),
@@ -16,7 +16,7 @@ export function load({ locals }) {
     user: demo ? null : locals.user,
     // Omitted outright in the demo (not nulled): the key itself would otherwise
     // sit in the serialised page payload describing a library that isn't here.
-    ...(demo ? {} : { downloads: downloadCounts() }),
+    ...(demo ? {} : { downloads: downloadsConfigured() ? downloadCounts() : null }),
     demo,
     github: GITHUB_URL
   };

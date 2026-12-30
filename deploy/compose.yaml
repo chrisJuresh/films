@@ -35,19 +35,12 @@ services:
       - RADARR_API_KEY=${RADARR_API_KEY:-}
       - RADARR_ROOT_FOLDER=${RADARR_ROOT_FOLDER:-}
       - RADARR_QUALITY_PROFILE_ID=${RADARR_QUALITY_PROFILE_ID:-}
-      # Optional Prowlarr fallback for the release picker. Radarr searches
-      # indexers on TMDB's year (which it owns), so films whose release year
-      # differs (e.g. festival premiere vs theatrical) find nothing. When set,
-      # the picker falls back to a Prowlarr text search on OUR catalogue year and
-      # pushes the chosen release back through Radarr. Only the API key is needed
-      # (URL defaults to Prowlarr's in-stack address + /prowlarr URL base).
+      # Optional: Prowlarr, searched by title when Radarr's own search finds
+      # nothing usable (it only looks under TMDB's year). Only the key is needed.
       - PROWLARR_URL=${PROWLARR_URL:-http://prowlarr:9696}
       - PROWLARR_API_KEY=${PROWLARR_API_KEY:-}
-      # Optional qBittorrent-direct fallback. Some film titles defeat Radarr's
-      # parser (e.g. "…1080 Bruxelles…"), so Radarr can't match/grab any release.
-      # When set, those go straight to qB and are force-imported into Radarr by
-      # movie id once complete. qB and Radarr share the /mnt/bay6 -> /data mount,
-      # so the finished path is importable as-is.
+      # Optional: qBittorrent, for releases Radarr won't take. Finished ones are
+      # imported into Radarr by film id; both see the same /mnt/bay6 -> /data.
       - QBITTORRENT_URL=${QBITTORRENT_URL:-http://qbittorrent:8081}
       - QBITTORRENT_USER=${QBITTORRENT_USER:-}
       - QBITTORRENT_PASS=${QBITTORRENT_PASS:-}

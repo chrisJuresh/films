@@ -1,16 +1,20 @@
-import { queryFilms } from '$lib/server/db.js';
-import { refreshDownloadState } from '$lib/server/radarr.js';
+import { filmsByIds } from '$lib/server/db.js';
+import { queryFilms } from '$lib/server/catalogue.js';
+import { refreshLibrary, searchingFilms } from '$lib/server/library.js';
 
-// The download tracker. refreshDownloadState() pulls Radarr's latest view into
-// the film_download snapshot (TTL-guarded to at most every 45s), then we read
-// the four states straight back out. Polled from the client via invalidateAll().
-export async function load({ locals }) {
-  await refreshDownloadState();
-  const list = (state) => queryFilms({ radarr: state, user: locals.user, limit: 120, sort: 'rank' }).items;
+// The page asks again every few seconds while it is open, so it needs a fresher
+// copy of the library than the rest of the site does.
+export async function load({ locals, depends }) {
+  depends('app:library');
+  await refreshLibrary(4000);
+  const list = (library) => queryFilms({ library, user: locals.user, limit: 120 }).items;
+  const looking = searchingFilms();
+  const idle = (film) => !looking.includes(film.id_tspdt);
   return {
-    downloading: list('downloading'),
-    wanted: list('wanted'),
-    errored: list('error'),
-    downloaded: list('downloaded')
+    searching: filmsByIds(looking, locals.user),
+    downloading: list('downloading').filter(idle),
+    replacing: list('replacing').filter(idle),
+    waiting: list('wanted').filter(idle),
+    problems: list('error').filter(idle)
   };
 }

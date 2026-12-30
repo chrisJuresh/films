@@ -1,149 +1,168 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { goto } from '$app/navigation';
-  import FilmCard from '$lib/components/FilmCard.svelte';
+  import { page } from '$app/stores';
   import AddFilmDialog from '$lib/components/AddFilmDialog.svelte';
+  import FilmCard from '$lib/components/FilmCard.svelte';
   import Icon from '$lib/components/Icon.svelte';
-  import { toast } from '$lib/stores.js';
+  import { api } from '$lib/api.js';
+  import { activeFilters, clearFilters, currentList, listHref, withParams } from '$lib/lists.js';
+  import { latestStatus, listsOf } from '$lib/status.js';
 
   let { data } = $props();
+  let params = $derived($page.url.searchParams);
+  let list = $derived(currentList(params));
+  let filters = $derived(activeFilters(params, data.facets.latestEdition));
+  let q = $derived(params.get('q'));
 
+  // svelte-ignore state_referenced_locally
   let items = $state(data.films);
-  let total = $state(data.total);
-  let loading = $state(false);
-  let addOpen = $state(false);
+  let more = $state('idle');                         // idle | loading | failed | end
+  // `data` is also replaced when only the sidebar's numbers refresh; start over just
+  // for a different list, or what was loaded and ticked here would be lost.
+  let served = $derived(data.films);
+  $effect.pre(() => { items = served; more = 'idle'; });
+  let adding = $state(false);
   let sentinel;
 
-  $effect(() => { items = data.films; total = data.total; });
-
-  const sortValue = () => `${data.filters?.sort || 'rank'}|${data.filters?.order || 'asc'}`;
-
-  function onSort(e) {
-    const [sort, order] = e.target.value.split('|');
-    const p = new URLSearchParams(data.filters);
-    p.set('sort', sort); p.set('order', order); p.delete('offset');
-    try { localStorage.setItem('tspdt-filters', p.toString()); } catch {}
-    goto('/?' + p.toString(), { noScroll: true, keepFocus: true });
-  }
+  // Un-ticking a film on its own list leaves it there, dimmed, until the next visit.
+  const belongs = (film) => !data.filters.status || listsOf(film)[data.filters.status];
+  let here = $derived(items.reduce((n, f) => n + (belongs(f) ? 1 : 0), 0));
+  let total = $derived(data.total - (items.length - here));
 
   async function loadMore() {
-    if (loading || items.length >= total) return;
-    loading = true;
-    const sig = JSON.stringify(data.filters);
-    const offsetAt = items.length;
-    const p = new URLSearchParams(data.filters);
-    p.set('offset', offsetAt); p.set('limit', 60);
+    if (more === 'loading' || more === 'end' || here >= total) return;
+    more = 'loading';
+    const asked = served, at = items.length;
     try {
-      const r = await fetch('/api/films?' + p.toString());
-      if (!r.ok) throw new Error('bad status');
-      const d = await r.json();
-      // discard if filters changed OR the list moved (A->B->A) since we requested
-      if (sig !== JSON.stringify(data.filters) || items.length !== offsetAt) return;
-      if (Array.isArray(d.items)) {
-        const seen = new Set(items.map((x) => x.id_tspdt));
-        items = [...items, ...d.items.filter((x) => !seen.has(x.id_tspdt))];
-      }
-    } catch {
-      toast('Could not load more titles — check the connection.', 'error');
-    } finally { loading = false; }
+      const next = await api(`/api/films?${withParams(data.filters, { offset: here, limit: 60 })}`);
+      if (asked !== served || items.length !== at) return;         // the list changed meanwhile
+      const have = new Set(items.map((f) => f.id_tspdt));
+      const fresh = next.items.filter((f) => !have.has(f.id_tspdt));
+      items.push(...fresh);
+      more = fresh.length ? 'idle' : 'end';        // never keep asking for a page that adds nothing
+      await tick();
+      if (sentinel?.getBoundingClientRect().top < innerHeight + 900) loadMore();   // still in view
+    } catch { if (asked === served) more = 'failed'; }
   }
-
-  function onStatus(id, st) {
-    const active = data.filters?.status;
-    if (!active) return;
-    if (!st[active]) { items = items.filter((x) => x.id_tspdt !== id); total = Math.max(0, total - 1); }
-  }
-
   onMount(() => {
-    // Restore the last-used filters when arriving at a bare "/" (logo, the
-    // film page's "← Catalogue" link, or a fresh visit).
-    const saved = localStorage.getItem('tspdt-filters');
-    if (saved && !window.location.search) {
-      goto('/?' + saved, { replaceState: true, noScroll: true, keepFocus: true });
-    }
-    const io = new IntersectionObserver((es) => { if (es[0].isIntersecting) loadMore(); }, { rootMargin: '900px' });
+    const io = new IntersectionObserver(([e]) => { if (e.isIntersecting && more !== 'failed') loadMore(); }, { rootMargin: '900px' });
     io.observe(sentinel);
     return () => io.disconnect();
   });
+
+  // Coming back from a film finds the list exactly as it was left.
+  export const snapshot = {
+    capture: () => ({ search: location.search, items: $state.snapshot(items), y: scrollY }),
+    restore: async (was) => {
+      if (was.search !== location.search) return;
+      // The first page has just been fetched; what was loaded after it comes from memory.
+      const first = new Set(data.films.map((f) => f.id_tspdt));
+      const rest = was.items.slice(data.films.length).filter((f) => !first.has(f.id_tspdt)).map(latestStatus).filter((f) => belongs(f));
+      more = 'idle';
+      items = [...data.films, ...(data.films.length < data.total ? rest : [])];
+      await tick();
+      scrollTo(0, was.y);
+    }
+  };
+
+  let sort = $derived(params.get('sort') ? `${params.get('sort')}|${params.get('order') || 'asc'}` : q ? 'match' : 'rank|asc');
+  function onSort(e) {
+    const [by, order] = e.target.value.split('|');
+    const isDefault = by === 'match' || (!q && e.target.value === 'rank|asc');
+    goto(listHref(withParams(params, isDefault ? { sort: '', order: '' } : { sort: by, order })), { keepFocus: true });
+  }
+  const films = (n) => `${n.toLocaleString()} ${n === 1 ? 'film' : 'films'}`;
 </script>
 
-<svelte:head><title>Film Index · {data.facets.latestEdition} ranking</title></svelte:head>
+<svelte:head><title>{q ? `“${q}”` : list.label} · Film Index</title></svelte:head>
 
 <div class="results-bar">
-  <div class="rb-count">{total.toLocaleString()} <span>titles</span></div>
-  <div class="rb-tools">
-    <!-- Kept in the demo, but read-only: the search is worth showing, while the
-         write is not one visitor's to make — see AddFilmDialog's `demo` prop. -->
-    {#if data.meta?.tmdb}
-      <button class="rb-add" onclick={() => (addOpen = true)} title="Add a movie outside the TSPDT list">
-        <Icon name="plus" size={15} stroke={2.2} /><span>Add film</span>
-      </button>
+  <h1>{q && list.key === 'all' ? 'Search' : list.label} <span>{films(total)}</span></h1>
+  <div class="tools">
+    <button class="btn small quiet only-mobile" onclick={() => window.dispatchEvent(new CustomEvent('open-filters'))}><Icon name="filter" size={15} /> Filters{filters.length ? ` · ${filters.length}` : ''}</button>
+    {#if data.meta.tmdb}
+      <button class="btn small quiet add" onclick={() => (adding = true)} title="Add a film that isn’t in the TSPDT ranking" aria-label="Add a film"><Icon name="plus" size={15} stroke={2.2} /><span>Add a film</span></button>
     {/if}
-    <label class="rb-sort">
-      <span>Sort</span>
-      <select class="ctl" onchange={onSort} value={sortValue()}>
-        <option value="rank|asc">Ranking (best first)</option>
-        <option value="rank|desc">Ranking (lowest first)</option>
-        <option value="year|desc">Year (newest)</option>
-        <option value="year|asc">Year (oldest)</option>
-        <option value="title|asc">Title (A–Z)</option>
-      </select>
-    </label>
+    <select class="ctl" onchange={onSort} value={sort} aria-label="Sort by">
+      {#if q}<option value="match">Best match</option>{/if}
+      <option value="rank|asc">Highest ranked</option>
+      <option value="rank|desc">Lowest ranked</option>
+      <option value="year|desc">Newest</option>
+      <option value="year|asc">Oldest</option>
+      <option value="title|asc">Title A–Z</option>
+    </select>
   </div>
+  {#if filters.length}
+    <div class="active" aria-label="Filters in use">
+      {#each filters as f (f.key)}
+        <a class="chip" href={listHref(f.without)} aria-label="Remove filter: {f.label}">{f.label} <Icon name="x" size={11} stroke={2.4} /></a>
+      {/each}
+      {#if filters.length > 1}<a class="clear" href={listHref(clearFilters(params))}>Clear all</a>{/if}
+    </div>
+  {/if}
 </div>
 
 <main class="grid-wrap">
-  {#if items.length === 0}
-    <p class="empty">No titles match these filters.</p>
+  {#if data.closest}<p class="closest">Nothing matches “{q}” exactly. These are the closest.</p>{/if}
+  {#if !items.length}
+    <div class="empty-state">
+      <Icon name={filters.length ? 'search' : list.icon} size={32} />
+      {#if filters.length}
+        <h2>No films match{list.key === 'all' ? '' : ` in ${list.label}`}</h2>
+        <p>{q ? 'Check the spelling, or try just a surname or one word of the title.' : 'Try taking away a filter or two.'}</p>
+        <a class="btn" href={listHref(clearFilters(params))}>Clear {filters.length > 1 ? 'all filters' : q ? 'search' : 'filter'}</a>
+        {#if q && list.key !== 'all'}<a class="btn quiet" href={listHref({ q })}>Search all films</a>{/if}
+        {#if q && data.meta.tmdb}<button class="btn quiet" onclick={() => (adding = true)}>Add “{q}” to Film Index</button>{/if}
+      {:else}
+        <h2>{list.key === 'library' ? 'No films downloaded yet' : 'Nothing here yet'}</h2>
+        <p>{list.empty}</p>
+        <a class="btn" href="/">See all films</a>
+      {/if}
+    </div>
   {:else}
     <div class="grid">
       {#each items as film (film.id_tspdt)}
-        <FilmCard {film} onstatus={onStatus} postersEnabled={data.meta?.tmdb} demo={data.demo} />
+        <FilmCard {film} findPosters={data.meta.tmdb} gone={!belongs(film)} />
       {/each}
     </div>
   {/if}
-  <div class="sentinel" bind:this={sentinel}></div>
-  {#if loading}<div class="loading"><span></span><span></span><span></span></div>{/if}
+  <div bind:this={sentinel} style="height:1px"></div>
+  {#if more === 'loading'}<p class="more"><Icon name="sync" size={16} spin /> Loading more</p>
+  {:else if more === 'failed'}<p class="more">Couldn’t load more films. <button class="btn small" onclick={loadMore}>Try again</button></p>{/if}
 </main>
 
-<AddFilmDialog open={addOpen} demo={data.demo} onclose={() => (addOpen = false)} />
+<AddFilmDialog open={adding} demo={data.demo} start={items.length ? '' : q || ''} onclose={() => (adding = false)} />
 
 <style>
-  .results-bar { position: sticky; top: 0; z-index: 20; display: flex; align-items: center;
-    justify-content: space-between; gap: 16px; padding: 18px 30px;
-    background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: blur(10px);
+  .results-bar { position: sticky; top: 0; z-index: 20; display: flex; flex-wrap: wrap; align-items: center;
+    justify-content: space-between; gap: 12px 16px; padding: 16px 30px;
+    background: color-mix(in srgb, var(--bg) 86%, transparent); backdrop-filter: blur(10px);
     border-bottom: 1px solid var(--border); }
-  .rb-count { font-family: var(--font-display); font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
-  .rb-count span { color: var(--muted); font-size: 14px; font-family: var(--font-sans); font-weight: 400; }
-  .rb-tools { display: flex; align-items: center; gap: 12px; }
-  .rb-add { display: inline-flex; align-items: center; gap: 7px; padding: 8px 13px; border-radius: 9px;
-    border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); font-size: 13px;
-    font-weight: 700; cursor: pointer; box-shadow: 0 5px 18px color-mix(in srgb, var(--accent) 13%, transparent);
-    transition: filter .14s, transform .14s; }
-  .rb-add:hover { filter: brightness(1.07); transform: translateY(-1px); }
-  .rb-sort { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+  h1 { margin: 0; font-family: var(--font-display); font-size: 22px; font-weight: 600; }
+  h1 span { margin-left: 6px; color: var(--muted); font: 400 14px var(--font-sans); font-variant-numeric: tabular-nums; }
+  .tools { display: flex; align-items: center; gap: 10px; }
+  .only-mobile { display: none; }
+  .active { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+  .active .chip { text-decoration: none; color: var(--text); background: var(--surface-2); border-color: var(--border-strong); }
+  .active .chip:hover { border-color: var(--accent); }
+  .active .clear { margin-left: 5px; text-decoration: none; }
+  .active .clear:hover { text-decoration: underline; }
 
   .grid-wrap { padding: 26px 30px 60px; }
+  .closest { margin: 0 0 20px; color: var(--muted); font-size: 14px; }
   .grid { display: grid; gap: 26px 20px; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
-  .empty { text-align: center; color: var(--muted); padding: 90px 0; }
-  .sentinel { height: 1px; }
-  .loading { display: flex; gap: 7px; justify-content: center; padding: 34px; }
-  .loading span { width: 9px; height: 9px; border-radius: 999px; background: var(--accent);
-    animation: b 1s infinite ease-in-out; }
-  .loading span:nth-child(2) { animation-delay: .15s; } .loading span:nth-child(3) { animation-delay: .3s; }
-  @keyframes b { 0%,80%,100% { transform: scale(.5); opacity: .4; } 40% { transform: scale(1); opacity: 1; } }
+  .more { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 30px; margin: 0; color: var(--muted); font-size: 13.5px; }
 
   @media (max-width: 820px) {
-    /* Not sticky on mobile — the top app bar is the only pinned chrome, so the
-       two don't fight over the top edge. */
-    .results-bar { position: static; padding: 13px 16px; }
-    .rb-count { font-size: 19px; }
-    .rb-tools { gap: 8px; min-width: 0; }
-    .rb-add { width: 38px; height: 38px; padding: 0; justify-content: center; flex: none; }
-    .rb-add span, .rb-sort > span { display: none; }
-    .rb-sort .ctl { font-size: 16px; }   /* 16px: no iOS focus-zoom */
+    .results-bar { position: static; padding: 13px 14px; }
+    h1 { flex-basis: 100%; font-size: 20px; }
+    .tools { width: 100%; gap: 8px; }
+    .only-mobile { display: inline-flex; }
+    .add span { display: none; }
+    .tools .ctl { flex: 1; min-width: 0; font-size: 16px; }
+    .tools .btn { height: 40px; }
     .grid-wrap { padding: 16px 14px 56px; }
-    .grid { gap: 18px 12px; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); }
-    .empty { padding: 64px 0; }
+    .grid { gap: 18px 12px; grid-template-columns: repeat(auto-fill, minmax(142px, 1fr)); }
   }
 </style>

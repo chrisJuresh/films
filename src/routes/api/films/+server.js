@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { queryFilms } from '$lib/server/db.js';
+import { queryFilms } from '$lib/server/catalogue.js';
 
 export function GET({ url, locals }) {
   const p = Object.fromEntries(url.searchParams);

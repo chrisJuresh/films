@@ -13,13 +13,23 @@
 // refused outright. See lib/server/demo.js.
 import { error } from '@sveltejs/kit';
 import { isDemo, demoUser, demoRefusal } from '$lib/server/demo.js';
+import { downloadsConfigured } from '$lib/server/library.js';
+import { warmUp } from '$lib/server/catalogue.js';
+
+/** Read the catalogue before the first visitor has to wait for it, and connect to the
+ *  download stack, so finished downloads are filed even if nobody visits. */
+export function init() {
+  try { warmUp(); } catch (e) { console.error(e.message); }   // no database yet: every page will say so
+  if (!isDemo()) downloadsConfigured();
+}
 
 export async function handle({ event, resolve }) {
   if (isDemo()) {
     // Refuse the home-server-only routes, and the writes to shared state, before
     // anything else runs — so the demo genuinely lacks them rather than merely
     // lacking (or greying out) the buttons.
-    const refused = demoRefusal(event.url.pathname, event.request.method);
+    // By route, not by URL: "/api/str%65am/1" reaches the same route as "/api/stream/1".
+    const refused = demoRefusal(event.route.id || event.url.pathname, event.request.method);
     if (refused) error(refused.status, refused.message);
     event.locals.demo = true;
     event.locals.user = demoUser(event.cookies);

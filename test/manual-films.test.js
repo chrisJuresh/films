@@ -86,7 +86,8 @@ seed.exec(`
 `);
 seed.close();
 process.env.TSPDT_DB = dbPath;
-const { addManualFilm, getFilm, queryFilms } = await import('../src/lib/server/db.js');
+const { addManualFilm, getFilm } = await import('../src/lib/server/db.js');
+const { queryFilms } = await import('../src/lib/server/catalogue.js');
 
 test('manual additions are persistent catalogue films and always sort after ranked films', () => {
   const record = normaliseTmdbMovie(movie);

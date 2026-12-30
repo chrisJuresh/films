@@ -1,287 +1,164 @@
 <script>
   import { onMount } from 'svelte';
-  import { browser } from '$app/environment';
-  import { invalidateAll } from '$app/navigation';
-  import FilmCard from '$lib/components/FilmCard.svelte';
-  import DownloadRow from '$lib/components/DownloadRow.svelte';
-  import LocalRow from '$lib/components/LocalRow.svelte';
+  import { invalidate } from '$app/navigation';
+  import FilmRow from '$lib/components/FilmRow.svelte';
   import Icon from '$lib/components/Icon.svelte';
-  import { downloads, toast } from '$lib/stores.js';
+  import Menu from '$lib/components/Menu.svelte';
+  import { api } from '$lib/api.js';
+  import { confirmAction, toast } from '$lib/stores.js';
+  import { displayTitle, fileSize, resumeFrom } from '$lib/util.js';
+  import { cancelSave, isApp, lastPlayed, modern, moveSave, openSaveFolder, playInApp, refreshSaves, removeSave, saves, saveToPc, showInFolder } from '$lib/desktop.js';
 
   let { data } = $props();
-  const isTauri = browser && !!window.__TAURI__?.core?.invoke;
+  let findPosters = $derived(!!data.meta.tmdb);
+  let ready = $derived(data.downloads?.downloaded || 0);
 
-  async function openDownloadsFolder() {
-    try { await window.__TAURI__.core.invoke('open_downloads_dir'); }
-    // Tauri rejects with the Err STRING (not an Error), so surface it directly.
-    catch (e) { toast('Could not open the folder: ' + (typeof e === 'string' ? e : e?.message || 'unknown error'), 'error', 6000); }
-  }
-
-  // Per-film "move to another folder" progress, fed by films-move-progress events.
-  let moves = $state({});
-  async function moveFilm(id) {
-    const core = window.__TAURI__?.core;
-    if (!core) return;
-    let dir;
-    try { dir = await core.invoke('pick_folder'); }
-    catch (e) { toast('Folder picker failed: ' + (typeof e === 'string' ? e : 'unknown error'), 'error'); return; }
-    if (!dir) return;
-    moves = { ...moves, [id]: { pct: 0, done: false, error: null } };
+  /* ---- films on their way to the library ---- */
+  let ending = $state(null);
+  async function stop(film, { looking = false, replacing = false } = {}) {
+    if (!looking && !await confirmAction({ title: replacing ? 'Cancel the replacement?' : 'Cancel this download?', body: replacing ? `You keep the copy of “${displayTitle(film.title)}” you already have.` : `“${displayTitle(film.title)}” will stop, and what’s been downloaded so far will be thrown away.`, action: 'Cancel download', cancel: 'Keep downloading' })) return;
+    ending = film.id_tspdt;
     try {
-      await core.invoke('move_local_file', { id, destDir: dir });
-      await refreshLocal();
-      const m = { ...moves }; delete m[id]; moves = m;
-      toast('Moved to ' + dir, 'ok');
-    } catch (e) {
-      const m = { ...moves }; delete m[id]; moves = m;
-      toast('Move failed: ' + (typeof e === 'string' ? e : 'unknown error'), 'error', 6000);
-    }
+      await api(`/api/library/${film.id_tspdt}`, { method: 'DELETE' });
+      await invalidate('app:library');
+      toast(looking ? 'No longer looking for this film.' : 'Download cancelled.');
+    } catch (e) { toast(e.message, 'error'); }
+    finally { ending = null; }
   }
 
-  /* ---- Radarr (server-side) downloads ----
-     Counts come from the layout load (data.downloads); the four lists from this
-     page's load. Locally-cancelled ids are filtered until Radarr's snapshot
-     catches up (its 45s TTL can otherwise briefly resurrect a cancelled row). */
-  let cancelled = $state(new Set());
-  let downloading = $derived(data.downloading.filter((f) => !cancelled.has(f.id_tspdt)));
-  let wanted = $derived(data.wanted);
-  let errored = $derived(data.errored);
-  let downloaded = $derived(data.downloaded);
-  let counts = $derived(data.downloads || { downloaded: 0, downloading: 0, wanted: 0, error: 0 });
-  let postersEnabled = $derived(!!data.meta?.tmdb);
-  function onCancel(id) { cancelled = new Set([...cancelled, id]); invalidateAll(); }
-
-  /* ---- "Save to PC" downloads (desktop app only) ----
-     $downloads is this session's live progress (keyed by film id); local_downloads
-     lists what's actually on disk (survives restarts). Titles/posters come from
-     /api/films/by-id — these films needn't be in any Radarr state. */
-  let localList = $state([]);        // [{ id, path, size }] on disk
-  let metaMap = $state({});          // id -> { title, rank, year, director, imdb_id } | null
-
-  async function refreshLocal() {
-    if (!isTauri) return;
-    try { localList = (await window.__TAURI__.core.invoke('local_downloads')) || []; }
-    catch { localList = []; }        // older app that lacks the command
-  }
-
-  let localSaving = $derived(Object.entries($downloads)
-    .filter(([, d]) => !d.done)
-    .map(([id, d]) => ({ id: +id, pct: d.pct, film: metaMap[id] || null })));
-  let localFailed = $derived(Object.entries($downloads)
-    .filter(([, d]) => d.done && d.error)
-    .map(([id, d]) => ({ id: +id, error: d.error, film: metaMap[id] || null })));
-  // A file is complete unless local_downloads flags it complete:false (an older
-  // app without the flag omitted incomplete files, so undefined ⇒ complete).
-  let localSaved = $derived.by(() => {
-    const m = new Map();
-    for (const x of localList) if (x.complete !== false) m.set(x.id, { id: x.id, path: x.path, size: x.size, film: metaMap[x.id] || null });
-    for (const [id, d] of Object.entries($downloads)) {            // just-finished, before the disk re-list lands
-      const n = +id;
-      if (d.done && !d.error && !m.has(n)) m.set(n, { id: n, path: null, size: null, film: metaMap[id] || null });
-    }
-    return [...m.values()];
-  });
-  // Leftover .part files (interrupted saves) — but not ones actively saving now.
-  let localIncomplete = $derived(localList
-    .filter((x) => x.complete === false && !(String(x.id) in $downloads))
-    .map((x) => ({ id: x.id, path: x.path, size: x.size, film: metaMap[x.id] || null })));
-  let localTotal = $derived(localSaving.length + localFailed.length + localIncomplete.length + localSaved.length);
-
-  let total = $derived(downloading.length + wanted.length + errored.length + downloaded.length);
-  // In the app the "On this PC" section always shows (so the folder button is
-  // always reachable), so the big empty state is only for the web with nothing.
-  let nothing = $derived(total === 0 && !isTauri);
-
-  // Re-list the disk whenever a save completes (done count rises), and on mount.
-  let doneCount = $derived(Object.values($downloads).filter((d) => d.done && !d.error).length);
-  $effect(() => { void doneCount; refreshLocal(); });
-
-  // Resolve titles for any ids we don't have yet; mark attempted ids (even
-  // unresolvable ones) so the effect settles instead of refetching forever.
+  /* ---- films saved on this PC (desktop app) ---- */
+  const ORDER = ['saving', 'moving', 'failed', 'partial', 'saved'];
+  let films = $state({});                            // id -> catalogue row, or null if it has none
+  let local = $derived(Object.entries($saves).map(([id, s]) => ({ id: +id, ...s, film: films[id] }))
+    .sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state) || (a.film?.title || '').localeCompare(b.film?.title || '')));
+  let localBytes = $derived(local.reduce((n, s) => n + (s.state === 'saved' ? s.size || 0 : 0), 0));
   $effect(() => {
-    if (!isTauri) return;
-    const ids = new Set([...Object.keys($downloads).map(Number), ...localList.map((x) => x.id)]);
-    const missing = [...ids].filter((id) => !(id in metaMap));
+    const missing = Object.keys($saves).filter((id) => !(id in films));
     if (!missing.length) return;
-    fetch('/api/films/by-id?ids=' + missing.join(','))
-      .then((r) => r.json())
-      .then((rows) => {
-        const add = {};
-        for (const f of rows) add[f.id_tspdt] = f;
-        for (const id of missing) if (!(id in add)) add[id] = null;
-        metaMap = { ...metaMap, ...add };
-      })
-      .catch(() => {});
+    for (const id of missing) films[id] = null;
+    api(`/api/films/by-id?ids=${missing.join(',')}`).then((rows) => { for (const f of rows) films[f.id_tspdt] = f; }).catch(() => {});
   });
+  const describe = (s) => ({
+    saving: `Saving to this PC · ${s.pct || 0}%`, moving: `Moving · ${s.pct || 0}%`, failed: `Couldn’t save: ${s.error}`,
+    partial: `Stopped partway${s.size ? ` · ${fileSize(s.size)} saved so far` : ''}`, saved: fileSize(s.size) || 'Saved'
+  })[s.state];
+  const nameOf = (s) => (s.film ? displayTitle(s.film.title) : s.title || 'this film');
+  // Where mpv has just stopped.
+  $effect(() => { if ($lastPlayed && films[$lastPlayed.id]) films[$lastPlayed.id].position = $lastPlayed.position; });
 
-  // Live-ish: re-run the loads every 15s while the tab is visible. The Radarr
-  // pull behind it is TTL-guarded, so this is cheap and self-throttling.
   onMount(() => {
-    const tick = () => { if (document.visibilityState === 'visible') invalidateAll(); };
-    const timer = setInterval(tick, 15000);
-    document.addEventListener('visibilitychange', tick);
-    let unlistenMove;
-    if (isTauri && window.__TAURI__?.event?.listen) {
-      window.__TAURI__.event.listen('films-move-progress', (e) => {
-        const d = e.payload; if (!d || d.id == null) return;
-        const pct = d.total ? Math.round((d.received / d.total) * 100) : (d.done ? 100 : 0);
-        moves = { ...moves, [d.id]: { pct, done: !!d.done, error: d.error || null } };
-      }).then((u) => { unlistenMove = u; }).catch(() => {});
-    }
-    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', tick); unlistenMove?.(); };
+    refreshSaves();
+    const timer = setInterval(() => { if (!document.hidden) invalidate('app:library'); }, 5000);
+    return () => clearInterval(timer);
   });
+  let quiet = $derived(!data.searching.length && !data.downloading.length && !data.replacing.length && !data.waiting.length && !data.problems.length);
 </script>
 
 <svelte:head><title>Downloads · Film Index</title></svelte:head>
 
-<div class="wrap">
-  <header class="head">
-    <a class="back" href="/">← Catalogue</a>
-    <h1>Downloads</h1>
-    <p class="sub">Films moving through Radarr — searching, downloading, and landed in your library. Updates automatically.</p>
-    <div class="pills">
-      <span class="pill" class:live={counts.downloading}><b>{counts.downloading}</b> downloading</span>
-      <span class="pill"><b>{counts.wanted}</b> wanted</span>
-      {#if counts.error}<span class="pill err"><b>{counts.error}</b> to sort out</span>{/if}
-      <span class="pill done"><b>{counts.downloaded}</b> in library</span>
+<div class="page">
+  <h1>Downloads</h1>
+  <p class="lede">Films on their way to your library{isApp ? ', and the ones saved on this PC' : ''}.
+    {#if ready}<a href="/?library=downloaded">{ready.toLocaleString()} {ready === 1 ? 'film is' : 'films are'} ready to watch</a>.{/if}</p>
+
+  {#if quiet && !(isApp && local.length)}
+    <div class="empty-state">
+      <Icon name="download" size={32} />
+      <h2>Nothing is downloading</h2>
+      <p>{data.downloads ? 'Open any film and press Download. You can follow it here.' : 'Downloads aren’t set up on this server.'}</p>
+      <a class="btn" href="/">See all films</a>
     </div>
-  </header>
+  {/if}
 
-  {#if nothing}
-    <div class="empty">
-      <Icon name="download" size={30} />
-      <p>Nothing downloading yet.</p>
-      <span>Open a film and hit <em>Download</em>{#if isTauri} or <em>Save to PC</em>{/if} — it'll show up here.</span>
-      <a class="cta" href="/">Browse the catalogue</a>
-    </div>
-  {:else}
-    {#if isTauri}
-      <section>
-        <h2><Icon name="monitor" size={15} stroke={2} /> On this PC {#if localTotal}<span class="n">{localTotal}</span>{/if}
-          <button class="folder-btn" onclick={openDownloadsFolder} title="Open the “Save to PC” folder"><Icon name="folder" size={14} /> Folder</button>
-        </h2>
-        <p class="hint">Your “Save to PC” copies — kept locally for offline mpv playback. (Separate from the catalogue's “In library”, which lives on the server.)</p>
-        {#if localTotal}
-          <div class="rows">
-            {#each localSaving as x (x.id)}
-              <LocalRow id={x.id} film={x.film} kind="saving" pct={x.pct} />
-            {/each}
-            {#each localFailed as x (x.id)}
-              <LocalRow id={x.id} film={x.film} kind="error" error={x.error} />
-            {/each}
-            {#each localIncomplete as x (x.id)}
-              <LocalRow id={x.id} film={x.film} kind="incomplete" path={x.path} size={x.size} />
-            {/each}
-            {#each localSaved as x (x.id)}
-              <LocalRow id={x.id} film={x.film} kind="saved" path={x.path} size={x.size} move={moves[x.id] || null} onmove={() => moveFilm(x.id)} />
-            {/each}
-          </div>
-        {:else}
-          <p class="empty-sm">No “Save to PC” copies found in the app's folder. Start one from a film page, or click <em>Folder</em> to see what's there. (A film that's only <em>downloaded</em> to the library isn't saved to this PC.)</p>
-        {/if}
-      </section>
-    {/if}
+  {#if data.problems.length}
+    <section>
+      <h2>Needs attention <span>{data.problems.length}</span></h2>
+      <ul>
+        {#each data.problems as f (f.id_tspdt)}
+          <FilmRow id={f.id_tspdt} film={f} {findPosters} warn note={f.download_message || 'The download ran into a problem'}>
+            <a class="btn small" href="/film/{f.id_tspdt}#releases">Choose another release</a>
+            <button class="btn small quiet" onclick={() => stop(f)} disabled={ending === f.id_tspdt}>Cancel</button>
+          </FilmRow>
+        {/each}
+      </ul>
+    </section>
+  {/if}
 
-    {#if downloading.length}
-      <section>
-        <h2><Icon name="download" size={16} stroke={2.2} /> Downloading <span class="n">{downloading.length}</span></h2>
-        <div class="rows">
-          {#each downloading as f (f.id_tspdt)}
-            <DownloadRow film={f} kind="downloading" {postersEnabled} oncancel={onCancel} />
+  {#if data.searching.length || data.downloading.length || data.replacing.length}
+    <section>
+      <h2>Downloading <span>{data.searching.length + data.downloading.length + data.replacing.length}</span></h2>
+      <ul>
+        {#each data.searching as f (f.id_tspdt)}
+          <FilmRow id={f.id_tspdt} film={f} {findPosters} note="Finding a release" progress={null}>
+            <button class="btn small quiet" onclick={() => stop(f, { looking: true })} disabled={ending === f.id_tspdt}>Cancel</button>
+          </FilmRow>
+        {/each}
+        {#each data.downloading as f (f.id_tspdt)}
+          <FilmRow id={f.id_tspdt} film={f} {findPosters} progress={f.download_progress}
+                   note={f.download_progress == null ? 'Starting' : f.download_progress >= 100 ? 'Moving into your library' : `${f.download_progress}%`}>
+            <button class="btn small quiet" onclick={() => stop(f)} disabled={ending === f.id_tspdt}>Cancel</button>
+          </FilmRow>
+        {/each}
+        {#each data.replacing as f (f.id_tspdt)}
+          <FilmRow id={f.id_tspdt} film={f} {findPosters} progress={f.download_progress} warn={!!f.download_message}
+                   note={`Replacing the one you have · ${f.download_message || `${f.download_progress}%`}`}>
+            <button class="btn small quiet" onclick={() => stop(f, { replacing: true })} disabled={ending === f.id_tspdt}>Cancel</button>
+          </FilmRow>
+        {/each}
+      </ul>
+    </section>
+  {/if}
+
+  {#if data.waiting.length}
+    <section>
+      <h2>Waiting for a release <span>{data.waiting.length}</span></h2>
+      <p class="hint">These will download by themselves when something suitable turns up.</p>
+      <ul>
+        {#each data.waiting as f (f.id_tspdt)}
+          <FilmRow id={f.id_tspdt} film={f} {findPosters} note={f.download_message || 'Looking in the background'}>
+            <a class="btn small" href="/film/{f.id_tspdt}#releases">Choose a release</a>
+            <button class="btn small quiet" onclick={() => stop(f, { looking: true })} disabled={ending === f.id_tspdt}>Stop looking</button>
+          </FilmRow>
+        {/each}
+      </ul>
+    </section>
+  {/if}
+
+  {#if isApp}
+    <section>
+      <h2>On this PC {#if local.length}<span>{local.length}{localBytes ? ` · ${fileSize(localBytes)}` : ''}</span>{/if}
+        <button class="btn small quiet" onclick={openSaveFolder}><Icon name="folder" size={14} /> Open folder</button></h2>
+      {#if local.length}
+        <ul>
+          {#each local as s (s.id)}
+            <FilmRow id={s.id} film={s.film} fallback={s.title} {findPosters} note={describe(s)} warn={s.state === 'failed'}
+                     progress={s.state === 'saving' || s.state === 'moving' ? s.pct || null : undefined}>
+              {#if s.state === 'saved'}
+                <button class="btn small" onclick={() => playInApp(s.film || { id_tspdt: s.id, title: s.title || 'Film' }, { resume: s.film ? resumeFrom(s.film.position, s.film.length_min, s.film.duration) : 0 })}><Icon name="play" size={13} /> Watch</button>
+                <Menu label="More" icon="more" triggerClass="btn small quiet" align="right" items={[
+                  { label: 'Show in folder', icon: 'folder', act: () => showInFolder(s.path) },
+                  { label: 'Move to another folder…', icon: 'external', act: () => moveSave(s.id) },
+                  $modern && { label: 'Delete from this PC', icon: 'trash', danger: true, act: () => removeSave(s.id, nameOf(s)) }]} />
+              {:else if s.state === 'saving'}
+                {#if $modern}<button class="btn small quiet" onclick={() => cancelSave(s.id)}>Cancel</button>{/if}
+              {:else if s.state === 'partial' || s.state === 'failed'}
+                {#if s.film}<button class="btn small" onclick={() => saveToPc(s.film)}>{s.state === 'partial' ? 'Finish saving' : 'Try again'}</button>{/if}
+                {#if $modern}<button class="btn small quiet" onclick={() => removeSave(s.id, nameOf(s))}>Delete</button>{/if}
+              {/if}
+            </FilmRow>
           {/each}
-        </div>
-      </section>
-    {/if}
-
-    {#if wanted.length}
-      <section>
-        <h2><Icon name="search" size={15} stroke={2.2} /> Wanted <span class="n">{wanted.length}</span></h2>
-        <p class="hint">Monitored — Radarr is searching indexers. Open one to pick a release by hand.</p>
-        <div class="rows">
-          {#each wanted as f (f.id_tspdt)}
-            <DownloadRow film={f} kind="wanted" {postersEnabled} />
-          {/each}
-        </div>
-      </section>
-    {/if}
-
-    {#if errored.length}
-      <section>
-        <h2 class="e"><Icon name="alert" size={15} stroke={2.2} /> To sort out <span class="n">{errored.length}</span></h2>
-        <p class="hint">Radarr couldn't complete these — open a film to choose a release or retry.</p>
-        <div class="rows">
-          {#each errored as f (f.id_tspdt)}
-            <DownloadRow film={f} kind="error" {postersEnabled} />
-          {/each}
-        </div>
-      </section>
-    {/if}
-
-    {#if downloaded.length}
-      <section>
-        <h2><Icon name="hdd" size={15} stroke={2} /> In library <span class="n">{counts.downloaded}</span></h2>
-        <div class="grid">
-          {#each downloaded as f (f.id_tspdt)}
-            <FilmCard film={f} {postersEnabled} />
-          {/each}
-        </div>
-        {#if counts.downloaded > downloaded.length}
-          <p class="hint">Showing the top {downloaded.length} by ranking. <a href="/?radarr=downloaded">See all in the catalogue →</a></p>
-        {/if}
-      </section>
-    {/if}
+        </ul>
+      {:else}<p class="hint">Nothing saved yet. On a film that’s ready to watch, press Save to PC to keep a copy that plays without the internet.</p>{/if}
+    </section>
   {/if}
 </div>
 
 <style>
-  .wrap { padding: 26px 30px 70px; max-width: 1100px; }
-  .head { margin-bottom: 26px; }
-  .back { color: var(--muted); font-size: 13px; text-decoration: none; }
-  .back:hover { color: var(--text); }
-  h1 { font-family: var(--font-display); font-size: 30px; font-weight: 700; margin: 10px 0 4px; }
-  .sub { color: var(--muted); font-size: 14px; max-width: 60ch; }
-  .pills { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
-  .pill { font-size: 13px; color: var(--muted); padding: 5px 11px; border-radius: 999px;
-    border: 1px solid var(--border); background: var(--surface); font-variant-numeric: tabular-nums; }
-  .pill b { color: var(--text); font-weight: 700; }
-  .pill.live { border-color: color-mix(in srgb, #2f7de1 55%, var(--border)); }
-  .pill.live b { color: #4a90e2; }
-  .pill.done b { color: #4a90e2; }
-  .pill.err { border-color: color-mix(in srgb, #e5675c 45%, var(--border)); }
-  .pill.err b { color: #e5675c; }
-
-  section { margin-top: 30px; }
-  h2 { display: flex; align-items: center; gap: 9px; font-family: var(--font-display); font-size: 18px;
-    font-weight: 600; margin-bottom: 12px; }
-  h2 :global(.icon) { color: var(--muted); }
-  h2.e, h2.e :global(.icon) { color: #e5675c; }
-  h2 .n { font-size: 13px; color: var(--faint); font-weight: 500; font-variant-numeric: tabular-nums; }
-  .folder-btn { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px;
-    font-weight: 600; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--border);
-    background: var(--surface); color: var(--muted); cursor: pointer; transition: all .14s; }
-  .folder-btn:hover { color: var(--text); border-color: var(--border-strong); }
-  .folder-btn :global(.icon) { color: var(--accent); }
-  .hint { color: var(--muted); font-size: 13px; margin: -4px 0 12px; }
-  .empty-sm { color: var(--muted); font-size: 13px; padding: 14px 16px; border: 1px dashed var(--border);
-    border-radius: 12px; max-width: 70ch; }
-  .empty-sm em { font-style: normal; color: var(--text); font-weight: 600; }
-  .hint a { color: var(--accent); text-decoration: none; }
-  .hint a:hover { text-decoration: underline; }
-  .rows { display: flex; flex-direction: column; gap: 8px; }
-  .grid { display: grid; gap: 24px 18px; grid-template-columns: repeat(auto-fill, minmax(158px, 1fr)); }
-
-  .empty { text-align: center; color: var(--muted); padding: 70px 20px; display: flex; flex-direction: column;
-    align-items: center; gap: 10px; border: 1px dashed var(--border); border-radius: 16px; }
-  .empty :global(.icon) { color: var(--faint); }
-  .empty p { font-family: var(--font-display); font-size: 18px; color: var(--text); font-weight: 600; margin: 0; }
-  .empty span { font-size: 13.5px; max-width: 44ch; }
-  .empty em { font-style: normal; color: var(--text); font-weight: 600; }
-  .empty .cta { margin-top: 8px; padding: 9px 18px; border-radius: 999px; background: var(--accent);
-    color: var(--accent-ink); text-decoration: none; font-weight: 600; font-size: 13.5px; }
-
-  @media (max-width: 820px) {
-    .wrap { padding: 16px 14px 56px; }
-    h1 { font-size: 25px; }
-    .grid { gap: 18px 12px; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); }
-  }
+  section { margin-top: 34px; }
+  h2 { display: flex; align-items: center; gap: 9px; margin: 0 0 12px; font: 600 19px var(--font-display); min-height: 32px; }
+  h2 span { font: 400 13px var(--font-sans); color: var(--muted); font-variant-numeric: tabular-nums; }
+  h2 .btn { margin-left: auto; font-family: var(--font-sans); }
+  .hint { margin: -6px 0 13px; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+  ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .lede a { color: var(--accent); }
 </style>

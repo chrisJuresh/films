@@ -1,7 +1,7 @@
 // Local media helpers: turn a Radarr file path into a path THIS container can
 // read, decide whether a browser can play a file directly, and locate encoded
 // copies. Pure Node (no SvelteKit deps) so it's testable standalone.
-import { existsSync, mkdirSync, statSync, createReadStream } from 'node:fs';
+import { existsSync, statSync, createReadStream } from 'node:fs';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
@@ -26,7 +26,6 @@ export function resolveSource(radarrPath) {
 }
 
 const CONTAINER_OK = /\.(mp4|m4v|webm|mov)$/i;
-const VIDEO_OK = /^(h264|avc|x264|avc1|vp8|vp9|av1|hevc? ?\(?\)?)/i;   // hevc plays only in Safari; be conservative below
 const VIDEO_SAFE = /^(h264|avc|x264|avc1|vp8|vp9|av1)/i;
 const AUDIO_OK = /^(aac|mp3|opus|vorbis)/i;
 
@@ -40,13 +39,18 @@ export function browserPlayable(file) {
 
 export function encodedFile(id) { return join(ENCODE_DIR, `${id}.mp4`); }
 export function encodedExists(id) { return existsSync(encodedFile(id)); }
-export function ensureEncodeDir() { try { mkdirSync(ENCODE_DIR, { recursive: true }); } catch { /* best-effort */ } }
+
+/** Content-Disposition for a download, with accents and quotes intact. */
+export function attachment(name) {
+  const clean = name.replace(/[/\\:*?"<>|\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return `attachment; filename="${clean.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(clean)}`;
+}
 
 /** Serve a file with HTTP Range support (so <video> can seek). */
-export function fileResponse(path, rangeHeader, { type = 'video/mp4', downloadName = null } = {}) {
+export function fileResponse(path, rangeHeader, { type = path.endsWith('.mkv') ? 'video/x-matroska' : 'video/mp4', downloadName = null } = {}) {
   const size = statSync(path).size;
   const headers = { 'Content-Type': type, 'Accept-Ranges': 'bytes' };
-  if (downloadName) headers['Content-Disposition'] = `attachment; filename="${downloadName.replace(/"/g, '')}"`;
+  if (downloadName) headers['Content-Disposition'] = attachment(downloadName);
   let start = 0, end = size - 1, status = 200;
   const m = /^bytes=(\d*)-(\d*)/.exec(rangeHeader || '');
   if (m && (m[1] || m[2])) {
@@ -59,19 +63,6 @@ export function fileResponse(path, rangeHeader, { type = 'video/mp4', downloadNa
   }
   headers['Content-Length'] = String(end - start + 1);
   return new Response(Readable.toWeb(createReadStream(path, { start, end })), { status, headers });
-}
-
-/** Duration in seconds (for encode progress %), or null. */
-export function ffprobeDuration(path) {
-  return new Promise((resolve) => {
-    let out = '';
-    try {
-      const p = spawn('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nk=1:nw=1', path]);
-      p.stdout.on('data', (d) => (out += d));
-      p.on('close', () => { const n = parseFloat(out.trim()); resolve(Number.isFinite(n) ? n : null); });
-      p.on('error', () => resolve(null));
-    } catch { resolve(null); }
-  });
 }
 
 /** Source info for choosing encode settings: duration, audio channel count, and

@@ -3,8 +3,12 @@
   <head>
     <meta charset="utf-8" />
     <link rel="icon" href="%sveltekit.assets%/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="description" content="Browse and watch the TSPDT greatest films." />
+    <!-- Before anything paints, so a light-theme visitor never sees a dark flash. -->
+    <script>
+      try { if (localStorage.getItem('tspdt-theme') === 'light') document.documentElement.dataset.theme = 'light'; } catch (e) {}
+    </script>
     %sveltekit.head%
   </head>
   <body data-sveltekit-preload-data="hover">

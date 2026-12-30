@@ -1,9 +1,8 @@
-// iGPU (VAAPI) transcoding. Two modes:
-//   * startEncode() — transcode a source to a saved MP4, tracking progress.
-//   * streamTranscode() — transcode on the fly to a fragmented MP4 piped to the
-//     HTTP response, for "watch in browser" without waiting for a full encode.
-// Decode is on the CPU (works for any input codec) and the expensive ENCODE runs
-// on the iGPU via h264_vaapi.
+// ffmpeg, two ways:
+//   * streamTranscode(): convert while it plays, for "Watch" in the browser. The
+//     encode runs on the Intel iGPU (h264_vaapi) so it keeps up with playback.
+//   * startEncode(): make a saved copy the browser can skip around in. This is
+//     SVT-AV1 on the CPU: slow, but only done once and much smaller.
 import { spawn } from 'node:child_process';
 import { dirname } from 'node:path';
 import { mkdirSync, renameSync, rmSync } from 'node:fs';
@@ -53,7 +52,7 @@ export function startEncode(id, src, out, info = {}) {
     ...audio,
     '-movflags', '+faststart',
     '-progress', 'pipe:1', '-nostats',
-    part
+    '-f', 'mp4', part                                      // named, as ffmpeg can't tell from ".part"
   ];
   const p = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
   let buf = '', errTail = '';
@@ -98,4 +97,25 @@ export function streamTranscode(src, { maxH = 1080 } = {}) {
     'pipe:1'
   ];
   return spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'ignore'] });
+}
+
+/** A process's output as a web stream. Data can still be on its way when the viewer
+ *  leaves; adding it to a cancelled stream would throw and take the server down. */
+export function processStream(proc) {
+  let open = true;
+  return new ReadableStream({
+    start(controller) {
+      const finish = () => { if (open) { open = false; controller.close(); } };
+      proc.stdout.on('data', (chunk) => {
+        if (!open) return;
+        controller.enqueue(chunk);
+        if (controller.desiredSize <= 0) proc.stdout.pause();
+      });
+      proc.stdout.on('end', finish);
+      proc.stdout.on('error', finish);
+      proc.on('error', finish);                              // ffmpeg missing, or wouldn't start
+    },
+    pull() { proc.stdout.resume(); },
+    cancel() { open = false; proc.kill('SIGKILL'); }
+  });
 }

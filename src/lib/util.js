@@ -1,16 +1,34 @@
 // Client-safe helpers (no DB / node imports).
 
-const ARTICLES = new Set(['the', 'a', 'an', 'le', 'la', 'les', 'los', 'las', 'il', 'lo',
-  'der', 'die', 'das', 'ein', 'eine', 'de', 'het', 'een', "l'"]);
+const ARTICLES = new Set(['the', 'a', 'an', 'le', 'la', 'les', "l'", 'un', 'une', 'il', 'lo', 'i', 'gli', 'uno', 'una',
+  'el', 'los', 'las', 'der', 'die', 'das', 'den', 'ein', 'eine', 'de', 'het', 'een', 'det', 'o', 'os', 'as', 'um', 'uma']);
 
-/** "Rules of the Game, The" -> "The Rules of the Game" (display only). */
+/** "Rules of the Game, The" -> "The Rules of the Game"; a "[TV]"-style suffix stays last. */
 export function displayTitle(title) {
-  const m = String(title || '').match(/^(.*),\s*([\p{L}']+)$/u);
-  if (m && ARTICLES.has(m[2].toLowerCase())) {
-    const art = m[2];
-    return art.endsWith("'") ? art + m[1] : `${art} ${m[1]}`;
-  }
-  return title || '';
+  const m = /^(.*),\s*([\p{L}]+['’]?)(\s*[[(].*)?$/u.exec(String(title || ''));
+  if (!m || !ARTICLES.has(m[2].toLowerCase().replace('’', "'"))) return title || '';
+  const [, name, article, suffix = ''] = m;
+  return (/['’]$/.test(article) ? article + name : `${article} ${name}`) + suffix;
+}
+
+/** "Powell, Michael & Emeric Pressburger" -> "Michael Powell & Emeric Pressburger".
+ *  TSPDT inverts only the first name in a list. */
+export function displayDirector(director) {
+  const m = /^([^,/&]+),\s*([^/&]+?)(\s*[/&].*)?$/.exec(String(director || ''));
+  const name = m ? `${m[2]} ${m[1]}${m[3] || ''}` : director || '';
+  return name.replace(/\s*\/\s*/g, ', ');
+}
+
+/** "Crime-Drama" -> ["Crime", "Drama"], minding "Avant-Garde". */
+export const splitList = (text) => String(text || '').split(/-(?!Garde)/).map((s) => s.trim()).filter(Boolean);
+
+/** Lower-case, accent-free words, for matching what people type against titles. */
+export function fold(text) {
+  if (/^[\x00-\x7f]*$/.test(text || '')) return String(text || '').toLowerCase().replace(/['`]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();   // most text needs no more
+  return String(text || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/['’`]/g, '').replace(/ø/g, 'o').replace(/ł/g, 'l').replace(/đ/g, 'd').replace(/ı/g, 'i')
+    .replace(/æ/g, 'ae').replace(/œ/g, 'oe').replace(/ß/g, 'ss')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
 /** Deterministic, pleasant gradient for a typographic poster. */
@@ -22,5 +40,42 @@ export function gradientFor(title) {
 }
 
 export function colourLabel(c) {
-  return c === 'BW' ? 'Black & White' : c === 'Col' ? 'Colour' : c === 'Col-BW' ? 'Colour / B&W' : c;
+  return c === 'BW' ? 'Black & white' : c === 'Col' ? 'Colour' : c === 'Col-BW' ? 'Part colour' : c;
+}
+
+/** Radarr's "Bluray-1080p" / "WEBDL-1080p" -> "1080p Blu-ray" / "1080p web". */
+export function qualityName(q) {
+  const [, source, size] = /^(.+?)-(\d{3,4}p)$/.exec(q || '') || [];
+  if (!size) return !q || q === 'Unknown' ? '' : q;
+  const name = { Bluray: 'Blu-ray', Remux: 'Blu-ray remux', WEBDL: 'web', WEBRip: 'web', HDTV: 'TV' }[source] || source;
+  return `${size} ${name}`;
+}
+
+export function fileSize(bytes) {
+  if (!bytes) return '';
+  return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
+}
+
+/** 4210 -> "1h 10m left" */
+export function timeLeft(seconds) {
+  if (!(seconds > 0)) return '';
+  const m = Math.ceil(seconds / 60);
+  return m < 60 ? `${m} min left` : `${Math.floor(m / 60)}h ${m % 60}m left`;
+}
+
+/** 14166 -> "#14,166" */
+export const rankLabel = (rank) => `#${Number(rank).toLocaleString()}`;
+
+/** How far through a film someone is, in %, or null when that isn't meaningful. */
+export function watchedPercent(position, runtimeMin, duration) {
+  if (!(position >= 30)) return null;
+  const total = runtimeMin ? runtimeMin * 60 : duration;
+  if (!(total >= 300) || position > total * 1.05) return null;
+  return Math.min(100, Math.round((position / total) * 100));
+}
+
+/** Where to pick a film up again: 0 (the start) if it was barely begun or all but finished. */
+export function resumeFrom(position, runtimeMin, duration) {
+  const percent = watchedPercent(position, runtimeMin, duration);
+  return percent != null && percent < 97 ? position : 0;
 }

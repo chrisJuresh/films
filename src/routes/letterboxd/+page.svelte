@@ -1,167 +1,138 @@
 <script>
   import { invalidateAll } from '$app/navigation';
-  import { displayTitle } from '$lib/util.js';
-  import { counts as countsStore, toast } from '$lib/stores.js';
+  import AddFilmDialog from '$lib/components/AddFilmDialog.svelte';
+  import Icon from '$lib/components/Icon.svelte';
+  import { api } from '$lib/api.js';
+  import { displayTitle, rankLabel } from '$lib/util.js';
+  import { confirmAction, toast } from '$lib/stores.js';
 
   let { data } = $props();
-  let busy = $state(false);
-  let result = $state(null);
-  let fileInput;
+  let busy = $state(false), over = $state(false), result = $state(null), failed = $state(null);
+  let input = $state();
+  let adding = $state(null);                         // the unmatched entry being added by hand
+  let imported = $derived(data.imported > 0 || data.unmatched.length > 0);
 
-  async function upload(e) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    busy = true; result = null;
+  async function upload(file) {
+    if (!file || busy) return;
+    busy = true; result = failed = null;
     try {
-      const fd = new FormData();
-      fd.append('file', file);
-      const r = await fetch('/api/letterboxd', { method: 'POST', body: fd });
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(d?.message || 'Import failed.');
+      const form = new FormData();
+      form.append('file', file);
+      const response = await fetch('/api/letterboxd', { method: 'POST', body: form });
+      const d = await response.json().catch(() => null);
+      if (!response.ok || !d) throw new Error(d?.message || 'That file couldn’t be imported.');
       result = d;
-      if (d.counts) countsStore.set(d.counts);
-      toast(`Imported ${d.added} newly watched film${d.added === 1 ? '' : 's'}.`, 'ok');
       await invalidateAll();
-    } catch (err) {
-      toast(err.message || 'Could not import that file.', 'error', 4600);
-    } finally {
-      busy = false;
-      if (fileInput) fileInput.value = '';
-    }
+    } catch (e) { failed = e.message; }
+    finally { busy = false; if (input) input.value = ''; }
   }
+  function drop(e) { e.preventDefault(); over = false; upload(e.dataTransfer.files[0]); }
 
-  async function del(body, failMsg) {
-    try {
-      const r = await fetch('/api/letterboxd', {
-        method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
-      });
-      if (!r.ok) throw new Error();
-      await invalidateAll();
-    } catch { toast(failMsg, 'error'); }
+  async function forget(body) {
+    try { await api('/api/letterboxd', { method: 'DELETE', body }); await invalidateAll(); }
+    catch (e) { toast(e.message, 'error'); }
   }
-  const dismiss = (u) => del({ name: u.name, year: u.year }, 'Could not remove that entry.');
-  function clearAllUnmatched() {
-    if (confirm('Clear the whole “not in the catalogue” list?')) del({ all: true }, 'Could not clear the list.');
+  async function forgetAll() {
+    if (await confirmAction({ title: 'Clear this list?', body: 'Importing the same file again brings it back. Nothing on Letterboxd changes.', action: 'Clear list' })) forget({ all: true });
   }
 </script>
 
 <svelte:head><title>Letterboxd · Film Index</title></svelte:head>
+<svelte:window ondragover={(e) => e.preventDefault()} ondrop={(e) => e.preventDefault()} />
 
-<div class="wrap">
-  <a class="back" href="/">← Catalogue</a>
+{#snippet films(list)}
+  <ul class="films">
+    {#each list as f (f.id_tspdt)}
+      <li><a href="/film/{f.id_tspdt}"><span class="rk">{f.manually_added ? 'Added' : rankLabel(f.rank)}</span><span class="ti">{displayTitle(f.title)}</span><span class="yr">{f.year}</span></a></li>
+    {/each}
+  </ul>
+{/snippet}
+
+<div class="page">
   <h1>Letterboxd</h1>
-  <p class="lede">
-    Import your Letterboxd <code>watched.csv</code> — or drop the whole export
-    <code>.zip</code> and it'll pull <code>watched.csv</code> out. It only ever
-    <strong>adds</strong> watched films; it never un-marks anything.
-  </p>
+  <p class="lede">Bring in the films you’ve logged on Letterboxd and they’ll be marked as seen here. Importing only ever adds; it never un-marks a film.</p>
 
-  <label class="drop" class:busy>
-    <input type="file" accept=".zip,.csv,text/csv,application/zip" onchange={upload} bind:this={fileInput} disabled={busy} />
-    <span class="drop-ic">{busy ? '⏳' : '⬆'}</span>
-    <span class="drop-t">{busy ? 'Importing…' : 'Choose your export .zip or watched.csv'}</span>
+  <ol class="steps">
+    <li>On Letterboxd, open <a href="https://letterboxd.com/settings/data/" target="_blank" rel="noopener">Settings → Data</a> and choose <b>Export your data</b>.</li>
+    <li>Bring the .zip it gives you here. There’s no need to unpack it.</li>
+  </ol>
+
+  <label class="drop" class:busy class:over ondragover={(e) => { e.preventDefault(); over = true; }} ondragleave={() => (over = false)} ondrop={drop}>
+    <input class="sr-only" type="file" accept=".zip,.csv,text/csv,application/zip" onchange={(e) => upload(e.target.files[0])} bind:this={input} disabled={busy} />
+    <Icon name={busy ? 'sync' : 'up'} size={24} spin={busy} />
+    <span>{busy ? 'Importing' : over ? 'Drop it here' : ''}{#if !busy && !over}<span class="for-mouse">Drop your export here, or click to choose it</span><span class="for-touch">Choose your export</span>{/if}</span>
+    <small>The .zip, or just its watched.csv</small>
   </label>
 
-  {#if result}
-    <div class="summary">
-      <div><b>{result.added}</b> newly watched</div>
-      <div><b>{result.already}</b> already tracked</div>
-      <div><b>{result.matched}</b> matched</div>
-      <div><b>{result.unmatched.length}</b> not in catalogue</div>
-    </div>
-  {/if}
+  <div aria-live="polite">
+    {#if failed}<p class="outcome bad"><Icon name="alert" size={16} /> {failed}</p>
+    {:else if result}
+      <p class="outcome"><Icon name="check" size={16} stroke={2.4} />
+        <span><b>{result.added.toLocaleString()} {result.added === 1 ? 'film' : 'films'} newly marked as seen.</b>
+        {#if result.already}{result.already.toLocaleString()} already were.{/if}
+        {#if result.unmatched.length}{result.unmatched.length.toLocaleString()} {result.unmatched.length === 1 ? 'isn’t' : 'aren’t'} in Film Index; see below.{/if}</span></p>
+    {/if}
+  </div>
 
-  <section class="block">
-    <div class="bhead">
-      <h2>Not in the catalogue <span class="n">{data.unmatched.length}</span></h2>
-      {#if data.unmatched.length}<button class="clearbtn" onclick={clearAllUnmatched}>Clear all</button>{/if}
-    </div>
-    <p class="sub">Films from your Letterboxd imports that don't match any TSPDT title — not on the list, or a title/year difference. Kept here so you always know what didn't carry over.</p>
-    {#if data.unmatched.length}
+  {#if data.unmatched.length}
+    <section class="block">
+      <div class="bhead"><h2>Not in Film Index <span>{data.unmatched.length.toLocaleString()}</span></h2><button class="btn small quiet" onclick={forgetAll}>Clear list</button></div>
+      <p class="sub">You’ve logged these on Letterboxd, but they aren’t in the ranking (or go by another title here).</p>
       <ul class="films">
         {#each data.unmatched as u (u.name + '|' + u.year)}
           <li class="um">
-            <span class="ti">{u.name}</span>
-            <span class="yr">{u.year || '—'}</span>
-            <button class="dismiss" onclick={() => dismiss(u)} title="Remove from this list" aria-label="Remove">✕</button>
+            <span class="ti">{u.name}</span><span class="yr">{u.year}</span>
+            {#if data.meta.tmdb && !data.demo}<button class="btn small quiet" onclick={() => (adding = u)} aria-label="Add {u.name} to Film Index"><Icon name="plus" size={13} /> Add</button>{/if}
+            <button class="icon-btn" onclick={() => forget({ name: u.name, year: u.year })} title="Remove from this list" aria-label="Remove {u.name} from this list"><Icon name="x" size={13} /></button>
           </li>
         {/each}
       </ul>
-    {:else}<p class="empty">Nothing here — everything you've imported matched a catalogue film.</p>{/if}
-  </section>
+    </section>
+  {/if}
 
-  <section class="block">
-    <h2>Watched here, not in Letterboxd <span class="n">{data.onlySite.length}</span></h2>
-    <p class="sub">Ticked “seen” on this site but absent from your Letterboxd watched list — candidates to log there.</p>
-    {#if data.onlySite.length}
-      <ul class="films">
-        {#each data.onlySite as f (f.id_tspdt)}
-          <li><a href="/film/{f.id_tspdt}"><span class="rk">{f.manually_added ? 'Added' : '#' + f.rank}</span><span class="ti">{displayTitle(f.title)}</span><span class="yr">{f.year}</span></a></li>
-        {/each}
-      </ul>
-    {:else}<p class="empty">Nothing here — your site “seen” list is all in Letterboxd.</p>{/if}
-  </section>
+  {#if imported && data.onlySite.length}
+    <section class="block">
+      <h2>Seen here, not on Letterboxd <span>{data.onlySite.length.toLocaleString()}</span></h2>
+      <p class="sub">You may want to log these on Letterboxd.</p>
+      {@render films(data.onlySite)}
+    </section>
+  {/if}
 
-  <section class="block">
-    <h2>From Letterboxd, un-ticked here <span class="n">{data.lbRemoved.length}</span></h2>
-    <p class="sub">Imported from Letterboxd, then later un-ticked on the site. The record is kept.</p>
-    {#if data.lbRemoved.length}
-      <ul class="films">
-        {#each data.lbRemoved as f (f.id_tspdt)}
-          <li><a href="/film/{f.id_tspdt}"><span class="rk">{f.manually_added ? 'Added' : '#' + f.rank}</span><span class="ti">{displayTitle(f.title)}</span><span class="yr">{f.year}</span></a></li>
-        {/each}
-      </ul>
-    {:else}<p class="empty">Nothing here.</p>{/if}
-  </section>
+  {#if data.lbRemoved.length}
+    <section class="block">
+      <h2>On Letterboxd, but un-marked here <span>{data.lbRemoved.length.toLocaleString()}</span></h2>
+      <p class="sub">These came from Letterboxd and you’ve since said you haven’t seen them. Importing again leaves them that way.</p>
+      {@render films(data.lbRemoved)}
+    </section>
+  {/if}
 </div>
 
+<AddFilmDialog open={!!adding} start={adding?.name || ''} seen onclose={() => (adding = null)} onadded={() => { forget({ name: adding.name, year: adding.year }); }} />
+
 <style>
-  .wrap { max-width: 860px; margin: 0 auto; padding: 26px 30px 70px; }
-  .back { display: inline-block; color: var(--muted); text-decoration: none; font-size: 13.5px; margin-bottom: 18px; }
-  .back:hover { color: var(--text); }
-  h1 { font-family: var(--font-display); font-weight: 700; font-size: clamp(28px, 4vw, 40px); margin: 0 0 8px; letter-spacing: -.02em; }
-  .lede { color: var(--muted); font-size: 15px; line-height: 1.55; max-width: 68ch; margin: 0 0 22px; }
-  code { background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 1px 6px; font-size: 13px; }
-
-  .drop { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
-    padding: 30px; border: 1.5px dashed var(--border-strong); border-radius: 16px; background: var(--surface);
-    cursor: pointer; text-align: center; color: var(--muted); transition: border-color .15s, background .15s; }
-  .drop:hover { border-color: var(--accent); color: var(--text); }
-  .drop.busy { cursor: progress; opacity: .7; }
-  .drop input { display: none; }
-  .drop-ic { font-size: 26px; }
-  .drop-t { font-size: 14.5px; font-weight: 600; }
-
-  .summary { display: flex; flex-wrap: wrap; gap: 10px 22px; margin-top: 20px; padding: 16px 18px;
-    border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); font-size: 14px; color: var(--muted); }
-  .summary b { color: var(--text); font-variant-numeric: tabular-nums; font-size: 17px; margin-right: 4px; }
-  .block { margin-top: 38px; border-top: 1px solid var(--border); padding-top: 22px; }
+  .steps { margin: 20px 0; padding-left: 20px; color: var(--muted); font-size: 14.5px; line-height: 1.75; }
+  .steps a { color: var(--accent); } .steps b { color: var(--text); font-weight: 600; }
+  .drop { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 34px 20px; border: 1.5px dashed var(--border-strong); border-radius: 16px;
+    background: var(--surface); cursor: pointer; text-align: center; font-size: 15px; font-weight: 600; transition: border-color .15s, background .15s; }
+  .drop:hover, .drop.over, .drop:focus-within { border-color: var(--accent); }
+  .drop.over { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
+  .drop.busy { cursor: progress; }
+  .drop > :global(.icon) { color: var(--accent); }
+  .drop small { color: var(--muted); font-size: 12.5px; font-weight: 400; }
+  .outcome { display: flex; gap: 10px; margin: 16px 0 0; padding: 13px 16px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface-2); color: var(--muted); font-size: 14px; line-height: 1.5; }
+  .outcome b { color: var(--text); }
+  .outcome > :global(.icon) { margin-top: 3px; color: var(--free); }
+  .outcome.bad { color: var(--text); } .outcome.bad > :global(.icon) { color: var(--danger); }
+  .block { margin-top: 36px; border-top: 1px solid var(--border); padding-top: 22px; }
   .bhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  .clearbtn { flex: none; font-size: 12px; color: var(--muted); background: none; border: 1px solid var(--border);
-    border-radius: 999px; padding: 4px 11px; cursor: pointer; transition: all .12s; }
-  .clearbtn:hover { color: var(--text); border-color: var(--border-strong); }
-  .um { display: flex; align-items: center; gap: 12px; padding: 9px 10px; border-radius: 8px; font-size: 14px; }
-  .um:hover { background: var(--surface); }
-  .um .ti { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .um .yr { color: var(--faint); font-size: 12px; flex: none; }
-  .dismiss { flex: none; width: 24px; height: 24px; border-radius: 6px; border: 1px solid var(--border);
-    background: var(--surface-2); color: var(--faint); cursor: pointer; font-size: 11px; line-height: 1;
-    display: grid; place-items: center; transition: all .12s; }
-  .dismiss:hover { color: #fff; background: #e5675c; border-color: #e5675c; }
-  h2 { font-size: 16px; font-weight: 600; margin: 0 0 4px; display: flex; align-items: center; gap: 10px; }
-  h2 .n { font-size: 12px; font-weight: 700; color: var(--accent); background: var(--surface-2);
-    border: 1px solid var(--border); border-radius: 999px; padding: 1px 9px; font-variant-numeric: tabular-nums; }
-  .sub { color: var(--faint); font-size: 13px; margin: 0 0 14px; }
-  .empty { color: var(--faint); font-size: 13.5px; }
-  .films { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
-  .films a { display: flex; align-items: center; gap: 12px; padding: 9px 10px; border-radius: 8px;
-    text-decoration: none; color: var(--text); font-size: 14px; }
-  .films a:hover { background: var(--surface); }
-  .rk { color: var(--accent); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; flex: none; width: 52px; }
+  h2 { margin: 0 0 4px; font: 600 19px var(--font-display); }
+  h2 span { margin-left: 5px; font: 400 13px var(--font-sans); color: var(--muted); }
+  .sub { color: var(--muted); font-size: 13.5px; margin: 0 0 12px; }
+  .films { list-style: none; margin: 0; padding: 0; }
+  .films a, .um { display: flex; align-items: center; gap: 12px; padding: 9px 10px; border-radius: 8px; text-decoration: none; font-size: 14px; }
+  .films a:hover, .um:hover { background: var(--surface); }
+  .um { padding: 5px 10px; }
+  .rk { color: var(--accent); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; flex: none; width: 58px; }
   .ti { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .yr { color: var(--faint); font-size: 12px; flex: none; }
-
-  @media (max-width: 820px) {
-    .wrap { padding: 18px 16px 56px; }
-  }
+  .yr { color: var(--muted); font-size: 12.5px; flex: none; }
 </style>

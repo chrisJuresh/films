@@ -10,26 +10,24 @@ A self-hosted catalogue, tracker, and player for TSPDT's ranked film canon — t
 
 It runs on my home server at **films.chrisj.uk**, behind a Cloudflare Tunnel with Cloudflare Access SSO, so the instance itself is private — but everything here is reproducible from this repo.
 
-<!-- screenshot: catalogue grid (dark theme) with posters, rank badges, and the sidebar facets/age slider -->
 
 ## Features
 
 **Catalogue & tracking**
 
-- The full TSPDT Starting List (~26,500 films) with per-edition rank history (sparkline per film), synced idempotently from the official `.xls` — new editions need no schema change.
-- Faceted browsing: full-text search, decade, genre, country, colour, "new this edition", and download state, with infinite scroll and persistent filters.
+- The full TSPDT Starting List (~26,500 films) with per-edition rank history (charted on each film's page), synced idempotently from the official `.xls` — new editions need no schema change.
+- Faceted browsing: search by title, director or year (accents and word order don't matter), decade, genre, country, colour, "new this edition", and download state, with infinite scroll, and a Back button that returns you to the same spot.
 - Per-user watchlist / seen / rewatch / unfinished, keyed on your Cloudflare Access identity — no accounts to build, nothing to log into twice.
-- Letterboxd import: upload your `watched.csv` (or the whole export `.zip` — parsed with a hand-written, zero-dependency ZIP reader), tracked separately from site state, with a reconciliation page for mismatches.
+- Letterboxd import: drop in the export `.zip` (or just its `watched.csv` — parsed with a hand-written, zero-dependency ZIP reader), tracked separately from site state, with a reconciliation page for mismatches.
 - TMDB + OMDb enrichment (posters, cast, trailers, IMDb/RT/Metacritic ratings) cached in SQLite and served from a local poster cache. Without API keys the app still works, with typographic posters.
 - An age-rating slider that maps dozens of national certification systems (MPAA, BBFC, HK Cat I–III, Korean, Israeli, Thai…) onto one "minimum age" axis — most-restrictive-wins, so nothing unsuitable slips into a younger bracket.
 
 **Acquisition (home-server integrations)**
 
-- One-click Download via Radarr, with two honest fallbacks for the hard cases:
-  1. **Prowlarr year-fallback** — Radarr searches on TMDB's year, which it won't let you override, so films whose festival year differs find nothing; the app re-searches Prowlarr on the catalogue year and pushes the pick back through Radarr so it still imports and renames.
-  2. **qBittorrent-direct** — some classic titles defeat Radarr's release parser entirely (*"Jeanne Dielman, 23, quai du Commerce, 1080 Bruxelles"* — the 1080 reads as a resolution). Those are added straight to qBittorrent with validated `.torrent` bytes, then force-imported into Radarr by movie id when complete.
-- Interactive release picker (quality/seeders/size, rejection reasons shown, Radarr's auto-pick marked) and a live download tracker with per-poster progress bars.
-- Failures are reported truthfully: "indexer temporarily down (retry ~14:30)" rather than a silent spinner.
+- One-click Download via Radarr. Radarr misses releases when a film's festival year differs from TMDB's, or when a number in the title looks like a resolution (*"Jeanne Dielman, 23, quai du Commerce, 1080 Bruxelles"*). The app does its own matching on title and year, and tells Radarr which film a release is for, so those download like any other. Where Radarr won't take a release at all, it goes to qBittorrent directly and is imported by film id when it finishes.
+- "Choose a release" lists everything on offer (quality, size, seeders, and why Radarr would skip it), with the recommended one marked.
+- A Downloads page for what's on its way, what's still waiting for a release, and what needs attention, with progress on the posters too.
+- If nothing is available yet, the film stays wanted and downloads by itself when something turns up.
 
 **Playback**
 
@@ -48,11 +46,11 @@ flowchart LR
     end
 
     subgraph Server["SvelteKit server (Node 22, zero runtime deps)"]
-        DB --> APP["adapter-node app<br>18 API endpoints"]
+        DB --> APP["adapter-node app"]
         APP --> FF["ffmpeg<br>VAAPI stream / SVT-AV1 encode"]
         APP --> RAD["Radarr v3"]
-        APP --> PRO["Prowlarr (year fallback)"]
-        APP --> QB["qBittorrent (direct grabs<br>+ import pump)"]
+        APP --> PRO["Prowlarr (more releases)"]
+        APP --> QB["qBittorrent (last resort)"]
         RAD <--> QB
     end
 
@@ -60,7 +58,7 @@ flowchart LR
         B["Browser"] --> CF
         T["Tauri desktop app"] --> CF
         T -->|"open_in_player"| MPV["mpv"]
-        MPV -->|"watch-later position"| T
+        MPV -->|"position"| T
     end
 
     CF["Cloudflare Tunnel + Access (SSO)"] --> APP
@@ -77,11 +75,11 @@ Three deliberate design choices shape the codebase:
 ```
 sync/       Python pipeline: TSPDT .xls → SQLite (+ age-rating backfill)
 src/        SvelteKit app
-  lib/server/   db, Radarr/Prowlarr/qBittorrent clients, transcoding, metadata
+  lib/server/   the catalogue (in memory), the database, Radarr/Prowlarr/qBittorrent clients, transcoding, metadata
   routes/       catalogue, film page, downloads tracker, letterboxd, /api/*
 desktop/    Tauri v2 (Rust) desktop app — mpv playback, save-to-PC, updates
 deploy/     Dockerfile, compose stack, deployment docs (tunnel + Access + GHCR)
-test/       node:test suites for the three API clients (mocked fetch)
+test/       node:test suites, run against a mock Radarr/Prowlarr/qBittorrent
 ```
 
 ## Quick start (development)
@@ -105,8 +103,8 @@ That's a working catalogue with typographic posters. Everything else is opt-in v
 | `TSPDT_TMDB_KEY` | Poster/backdrop art, cast, trailers (free key) |
 | `TSPDT_OMDB_KEY` | IMDb / Rotten Tomatoes / Metacritic ratings, plot |
 | `RADARR_URL`, `RADARR_API_KEY`, `RADARR_ROOT_FOLDER`, `RADARR_QUALITY_PROFILE_ID` | The Download button (all four required) |
-| `PROWLARR_URL`, `PROWLARR_API_KEY` | Release-picker fallback for year-mismatched films |
-| `QBITTORRENT_URL`, `QBITTORRENT_USER`, `QBITTORRENT_PASS` | Direct grabs for titles Radarr can't parse |
+| `PROWLARR_URL`, `PROWLARR_API_KEY` | Releases Radarr's own search misses |
+| `QBITTORRENT_URL`, `QBITTORRENT_USER`, `QBITTORRENT_PASS` | Last-resort downloads Radarr won't accept |
 | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | Desktop-app auth (mpv/downloader) through Cloudflare Access |
 | `VAAPI_DEVICE`, `ENCODE_DIR`, `MEDIA_ROOTS`, `RADARR_MEDIA_PREFIX` | iGPU transcoding + media-path mapping |
 
@@ -115,12 +113,12 @@ Playback features additionally need `ffmpeg`/`ffprobe` on the server (the produc
 ### Tests
 
 ```bash
-npm test                        # Radarr client suite
-node test/prowlarr.test.js      # Prowlarr client suite
-node test/qbittorrent.test.js   # qBittorrent client suite
+npm test                               # the app
+python test/tspdt_sync_manual.test.py  # the sync
+cd desktop/src-tauri && cargo test     # the desktop app
 ```
 
-28 tests over the three API clients, written with Node's built-in test runner against a mocked `fetch` — covering the grab pipeline's failure modes (dead download links, unparseable titles, qBittorrent 5.x async adds, false-success release pushes).
+The app's tests drive the real download code against a small in-memory Radarr, Prowlarr and qBittorrent ([`test/mock-stack.mjs`](test/mock-stack.mjs)), including the titles and dead links that used to defeat it.
 
 ## Deployment
 
@@ -132,11 +130,10 @@ CI/CD: every push to `main` that touches the app builds `deploy/Dockerfile` and 
 
 A thin Tauri v2 wrapper around the site that adds native playback and offline copies — see [`desktop/README.md`](desktop/README.md). Installers for Windows (`.exe`/`.msi`), macOS (`.dmg`) and Linux (`.AppImage`/`.deb`/`.rpm`) are built by CI on a three-OS matrix and published on [GitHub Releases](https://github.com/chrisJuresh/films/releases/latest); the app checks for updates itself.
 
-<!-- screenshot: film detail page in the desktop app — Watch in mpv split-button, release picker, Save to PC progress -->
 
 ## Status & limitations
 
-Personal project, in active development (July 2026). Built for one homelab, so some defaults reflect that hardware (Intel UHD 770 iGPU, specific media mounts) — all overridable via environment variables. Known limitations:
+Personal project, in active development (December 2026). Built for one homelab, so some defaults reflect that hardware (Intel UHD 770 iGPU, specific media mounts) — all overridable via environment variables. Known limitations:
 
 - The live instance is private (Cloudflare Access). A public, login-free build of
   the catalogue runs at **[demo.films.chrisj.uk](https://demo.films.chrisj.uk)** —

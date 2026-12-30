@@ -98,9 +98,9 @@ the `radarr` service resolves at `http://radarr:7878`. The root folder is the
 movie-library path as Radarr sees it. You can find profile ids from Radarr's
 `GET /api/v3/qualityprofile` endpoint.
 
-The API key stays in the SvelteKit server. A click looks the film up by its IMDb
-id, adds and searches it when new, searches it when it is already monitored but
-missing, and does nothing destructive when Radarr already has the file.
+The API key stays on the server. Clicking Download adds the film to Radarr if it
+isn't there, picks the best release and starts it. If nothing is available the
+film stays monitored and downloads when something turns up.
 
 ## Public demo
 

@@ -1,31 +1,17 @@
 import { error } from '@sveltejs/kit';
-import { basename, extname } from 'node:path';
-import { getFilmBasic } from '$lib/server/db.js';
-import { getMovieFileInfo, RadarrError } from '$lib/server/radarr.js';
-import { resolveSource, fileResponse, encodedFile, encodedExists } from '$lib/server/media.js';
+import { extname } from 'node:path';
+import { libraryFile } from '$lib/server/library.js';
+import { encodedExists, encodedFile, fileResponse, resolveSource } from '$lib/server/media.js';
+import { requireFilm } from '$lib/server/request.js';
+import { displayTitle } from '$lib/util.js';
 
-// Download the film to the user's device (range-capable so it can resume).
-// Prefers the iGPU-encoded copy (the "best encode" — browser-friendly, tuned
-// for the display); falls back to the original library file.
-export async function GET({ params, request }) {
-  const id = Number(params.id);
-  if (!Number.isSafeInteger(id) || id === 0) throw error(400, 'A valid film id is required.');
-
-  if (encodedExists(id)) {
-    return fileResponse(encodedFile(id), request.headers.get('range'), { type: 'application/octet-stream', downloadName: `film-${id}.mp4` });
-  }
-
-  const film = getFilmBasic(id);
-  if (!film?.imdb_id) throw error(404, 'Film not found.');
-
-  let mf;
-  try { mf = await getMovieFileInfo(film.imdb_id); }
-  catch (cause) { throw error(cause instanceof RadarrError ? cause.status : 502, cause?.message || 'Radarr error.'); }
-  if (!mf) throw error(409, 'No downloaded file yet.');
-
-  const src = resolveSource(mf.path);
-  if (!src) throw error(422, 'Source file is not accessible to the server — check the media mount.');
-
-  const name = basename(mf.path) || `film-${id}${extname(mf.path) || '.mkv'}`;
-  return fileResponse(src, request.headers.get('range'), { type: 'application/octet-stream', downloadName: name });
+// Save the film to the visitor's device. ?copy=1 picks the smaller browser copy.
+export async function GET({ params, request, url }) {
+  const film = requireFilm(params);
+  const id = film.id_tspdt;
+  const original = resolveSource((await libraryFile(film).catch(() => null))?.path);
+  const path = url.searchParams.get('copy') === '1' || !original ? (encodedExists(id) ? encodedFile(id) : original) : original;
+  if (!path) throw error(409, 'There is no file to save yet.');
+  const name = `${displayTitle(film.title)}${film.year ? ` (${film.year})` : ''}${extname(path)}`;
+  return fileResponse(path, request.headers.get('range'), { type: 'application/octet-stream', downloadName: name });
 }

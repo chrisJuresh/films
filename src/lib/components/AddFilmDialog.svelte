@@ -1,6 +1,8 @@
 <script>
+  import { untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import Icon from './Icon.svelte';
+  import { api } from '$lib/api.js';
   import { gradientFor } from '$lib/util.js';
   import { toast } from '$lib/stores.js';
 
@@ -8,7 +10,9 @@
   // search runs, results render — but adding is disabled, because a manual film
   // is a row in the shared catalogue rather than a per-visitor one. The server
   // refuses the POST regardless (hooks.server.js); this is the honest button.
-  let { open = false, demo = false, onclose = () => {} } = $props();
+  // `start` pre-fills the search. With `seen`, an added film is also marked as seen
+  // and the dialog stays on the page it was opened from.
+  let { open = false, demo = false, start = '', seen = false, onclose = () => {}, onadded = () => {} } = $props();
   const LOCKED = 'Disabled in the demo — a new film would join the catalogue every visitor sees.';
   let q = $state('');
   let items = $state([]);
@@ -16,32 +20,20 @@
   let searched = $state(false);
   let message = $state('');
   let adding = $state(null);
-  let input = $state();
+  let dialog = $state();
   let timer;
   let controller;
 
   $effect(() => {
-    if (!open) return;
-    const prior = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    const focusTimer = setTimeout(() => input?.focus(), 30);
-    return () => {
-      clearTimeout(focusTimer);
-      document.body.style.overflow = prior;
-      controller?.abort();
-    };
+    if (!open || !dialog) return;
+    dialog.showModal();
+    untrack(() => lookFor(start));
+    return () => { controller?.abort(); clearTimeout(timer); };
   });
+  const close = () => onclose();
 
-  function close() {
-    controller?.abort();
-    clearTimeout(timer);
-    onclose();
-  }
-
-  function keydown(e) { if (open && e.key === 'Escape') close(); }
-
-  function onQuery(e) {
-    q = e.target.value;
+  function lookFor(text) {
+    q = text;
     message = '';
     searched = false;
     clearTimeout(timer);
@@ -55,9 +47,7 @@
   async function search(term) {
     controller = new AbortController();
     try {
-      const response = await fetch('/api/manual-films?q=' + encodeURIComponent(term), { signal: controller.signal });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data?.message || 'Movie search failed.');
+      const data = await api('/api/manual-films?q=' + encodeURIComponent(term), { signal: controller.signal });
       if (q.trim() !== term) return;
       items = Array.isArray(data.items) ? data.items : [];
       searched = true;
@@ -76,61 +66,55 @@
     adding = movie.tmdb_id;
     message = '';
     try {
-      const response = await fetch('/api/manual-films', {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ tmdb_id: movie.tmdb_id })
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data?.message || 'The film could not be added.');
-      close();
-      toast(data.created ? `Added “${movie.title}” to Film Index.` : `“${movie.title}” is already in Film Index.`, data.created ? 'ok' : 'info');
-      await goto(`/film/${data.id}`, { invalidateAll: true });
+      const added = await api('/api/manual-films', { method: 'POST', body: { tmdb_id: movie.tmdb_id } });
+      if (seen) {
+        await api('/api/status', { method: 'POST', body: { id_tspdt: added.id, kind: 'seen', on: true } });
+        toast(`Added “${movie.title}” and marked it as seen.`, 'ok');
+        onadded(added.id);
+        close();
+      } else {
+        close();
+        toast(added.created ? `Added “${movie.title}” to Film Index.` : `“${movie.title}” is already in Film Index.`, added.created ? 'ok' : 'info');
+        await goto(`/film/${added.id}`, { invalidateAll: true });
+      }
     } catch (cause) {
       message = cause?.message || 'The film could not be added.';
     } finally { adding = null; }
   }
 </script>
 
-<svelte:window onkeydown={keydown} />
-
 {#if open}
-  <button class="scrim" onclick={close} aria-label="Close add-film dialog"></button>
-  <dialog open class="dialog" aria-labelledby="add-film-title">
+  <dialog class="dialog" bind:this={dialog} aria-labelledby="add-film-title" oncancel={(e) => { e.preventDefault(); close(); }}
+          onclick={(e) => { if (e.target === dialog) close(); }}>
     <header>
       <div>
         <h2 id="add-film-title">Add a film</h2>
-        <p>{demo ? 'Search any movie that isn’t already in Film Index.' : 'Find any movie that isn’t already in Film Index.'}</p>
+        <p>For films that aren’t in the TSPDT ranking.</p>
       </div>
       <button class="close" onclick={close} aria-label="Close"><Icon name="x" size={17} /></button>
     </header>
 
     <div class="finder">
       <Icon name={loading ? 'sync' : 'search'} size={18} spin={loading} />
-      <input bind:this={input} type="search" value={q} oninput={onQuery}
+      <input type="search" value={q} oninput={(e) => lookFor(e.target.value)}
              placeholder="Search by movie title" autocomplete="off" aria-label="Movie title" />
-      <kbd>esc</kbd>
     </div>
 
     {#if q.trim().length < 2}
       <div class="welcome">
         <span class="mark"><Icon name="film" size={24} /></span>
-        <p>Search TMDB, then add the exact film you want.</p>
-        {#if demo}
-          <small>On the private instance it gets a full film page and works with your lists, downloads
-            and playback. Here the search is live, but adding is disabled — see below.</small>
-        {:else}
-          <small>It gets a full film page and works with your lists, downloads and playback.</small>
-        {/if}
+        <p>Search for a film by its title</p>
+        <small>It gets its own page and works with your lists{demo ? '' : ', downloads and playback'}, just like the ranked ones.</small>
       </div>
     {:else}
-      <div class="result-label"><span>Movies</span><span>Results from TMDB</span></div>
+      <div class="result-label"><span>Results</span><span>From TMDB</span></div>
       <div class="results" aria-live="polite">
         {#if message}
           <div class="state error"><Icon name="alert" size={16} /> {message}</div>
         {:else if loading && !items.length}
           <div class="state"><Icon name="sync" size={16} spin /> Searching…</div>
         {:else if searched && !items.length}
-          <div class="state">No matching movies found.</div>
+          <div class="state">No films found. Try the original title.</div>
         {:else}
           {#each items as movie (movie.tmdb_id)}
             <article class="result">
@@ -143,7 +127,7 @@
                 {#if movie.overview}<p>{movie.overview}</p>{/if}
               </div>
               {#if movie.existing_id != null}
-                <a class="existing" href="/film/{movie.existing_id}" onclick={close}><Icon name="check" size={12} stroke={2.5} /> Added</a>
+                <a class="existing" href="/film/{movie.existing_id}" onclick={close}><Icon name="check" size={12} stroke={2.5} /> <span>Already here</span></a>
               {:else if demo}
                 <button class="add locked" disabled title={LOCKED}
                         aria-label="Add {movie.title} — {LOCKED}" aria-describedby="add-film-note">
@@ -161,26 +145,17 @@
       </div>
     {/if}
 
-    <footer id="add-film-note">
-      <i></i>
-      {#if demo}
-        Adding is disabled in this demo. Your watchlist and seen marks are private to your browser, but
-        a manual film is a row in the catalogue everyone browses — so that one is kept to the private
-        instance, where it merges into a future TSPDT edition’s ranking automatically.
-      {:else}
-        If a future TSPDT edition includes it, the manual entry merges into its official ranking automatically.
-      {/if}
-    </footer>
+    {#if demo}<footer id="add-film-note"><Icon name="lock" size={13} /> Adding is switched off in the demo, because everyone here shares one catalogue.</footer>{/if}
   </dialog>
 {/if}
 
 <style>
-  .scrim { position: fixed; inset: 0; z-index: 200; border: 0; padding: 0; background: rgba(2,3,6,.74);
-    backdrop-filter: blur(4px); cursor: default; }
-  .dialog { position: fixed; z-index: 201; left: 50%; top: 50%; transform: translate(-50%,-50%);
+  .dialog::backdrop { background: rgba(2,3,6,.7); }
+  .dialog:not([open]) { display: none; }
+  .dialog { position: fixed; inset: 0; margin: auto; height: fit-content;
     width: min(680px, calc(100vw - 36px)); max-height: min(760px, calc(100vh - 50px)); overflow: hidden;
     display: flex; flex-direction: column; border: 1px solid var(--border-strong); border-radius: 18px;
-    margin: 0; padding: 0; color: var(--text); background: color-mix(in srgb, var(--surface) 78%, var(--bg));
+    padding: 0; color: var(--text); background: color-mix(in srgb, var(--surface) 78%, var(--bg));
     box-shadow: 0 32px 100px rgba(0,0,0,.72); }
   header { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; padding: 24px 24px 18px; }
   h2 { margin: 0; font: 600 26px/1.1 var(--font-display); }
@@ -190,11 +165,9 @@
   .close:hover { color: var(--text); border-color: var(--border-strong); }
   .finder { margin: 0 24px; position: relative; }
   .finder > :global(.icon) { position: absolute; z-index: 1; left: 14px; top: 50%; transform: translateY(-50%); color: var(--muted); }
-  .finder input { width: 100%; padding: 13px 44px 13px 43px; border: 1px solid var(--accent); border-radius: 11px;
+  .finder input { width: 100%; padding: 13px 14px 13px 43px; border: 1px solid var(--accent); border-radius: 11px;
     background: var(--surface); color: var(--text); font-size: 15px; outline: 0;
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent); }
-  .finder kbd { position: absolute; right: 13px; top: 50%; transform: translateY(-50%); padding: 3px 6px;
-    border: 1px solid var(--border); border-radius: 5px; background: var(--surface-2); color: var(--faint); font-size: 10px; }
   .welcome { min-height: 250px; padding: 48px 24px; display: flex; flex-direction: column; align-items: center;
     justify-content: center; text-align: center; color: var(--muted); }
   .welcome .mark { width: 50px; height: 50px; display: grid; place-items: center; border-radius: 15px;
@@ -229,13 +202,12 @@
   .existing { border: 1px solid var(--border); background: var(--surface-2); color: var(--faint); }
   .existing:hover { color: var(--text); border-color: var(--border-strong); }
   .state { min-height: 130px; display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--muted); font-size: 13px; }
-  .state.error { color: #e98378; }
+  .state.error { color: var(--danger); }
   footer { display: flex; align-items: center; gap: 8px; padding: 14px 24px 16px; border-top: 1px solid var(--border);
     color: var(--faint); font-size: 11.5px; line-height: 1.4; }
-  footer i { width: 5px; height: 5px; flex: none; border-radius: 50%; background: var(--accent); }
 
   @media (max-width: 820px) {
-    .dialog { left: 0; right: 0; top: auto; bottom: 0; transform: none; width: 100%; max-height: 88dvh;
+    .dialog { margin: auto 0 0; width: 100%; max-width: none; max-height: 88dvh;
       border-radius: 20px 20px 0 0; border-left: 0; border-right: 0; border-bottom: 0; }
     header { position: relative; padding: 23px 18px 15px; }
     header::before { content: ''; position: absolute; left: 50%; top: 8px; width: 44px; height: 4px;
@@ -251,8 +223,7 @@
     .copy p { display: none; }
     .add { width: 36px; height: 36px; padding: 0; }
     .add span { display: none; }
-    .existing { width: 36px; height: 36px; padding: 0; font-size: 0; }
-    .existing :global(.icon) { width: 14px; height: 14px; }
+    .existing { width: 36px; height: 36px; padding: 0; } .existing span { display: none; }
     .welcome { min-height: 210px; padding: 36px 20px; }
     footer { padding: 12px 18px 15px; }
   }

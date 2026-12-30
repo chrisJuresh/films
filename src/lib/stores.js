@@ -1,56 +1,30 @@
-import { writable } from 'svelte/store';
+import { writable, get } from 'svelte/store';
 
-/* toast notifications */
+/* ---- toasts ----
+   toast('Saved.')  ·  toast('Removed.', 'info', { undo: () => … })
+   A toast with a `key` replaces the previous one with that key, so quick
+   repeated actions don't pile up. */
 export const toasts = writable([]);
-let _id = 0;
-export function toast(message, type = 'info', ttl = 3400) {
-  const t = { id: ++_id, message, type };
-  toasts.update((a) => [...a, t]);
-  setTimeout(() => toasts.update((a) => a.filter((x) => x.id !== t.id)), ttl);
+let nextId = 0;
+export function toast(message, type = 'info', { undo = null, key = null, ttl = undo ? 7000 : type === 'error' ? 7000 : 3800 } = {}) {
+  const t = { id: ++nextId, message, type, undo, key };
+  toasts.update((all) => [...all.filter((x) => !key || x.key !== key), t].slice(-3));
+  setTimeout(() => dismissToast(t.id), ttl);
+}
+export const dismissToast = (id) => toasts.update((all) => all.filter((x) => x.id !== id));
+
+/* ---- "are you sure?" ----
+   if (await confirmAction({ title, body, action: 'Delete' })) … */
+export const confirmation = writable(null);
+export function confirmAction({ title, body = '', action = 'Continue', cancel = 'Keep it', danger = true }) {
+  get(confirmation)?.resolve(false);
+  return new Promise((resolve) => {
+    confirmation.set({ title, body, action, cancel, danger, resolve: (ok) => { confirmation.set(null); resolve(ok); } });
+  });
 }
 
-/* header counts, updated after status changes */
+/* The sidebar's list counts, kept in step with every status change. */
 export const counts = writable({ watchlist: 0, seen: 0, rewatch: 0, unfinished: 0 });
 
-/* theme */
-export const theme = writable('dark');
-
-/* Desktop app: "Save to PC" downloads run in the app backend and keep going
-   across navigation, so their progress is tracked HERE (not on the film-page
-   component) keyed by film id: { [id]: { pct, done, error } }. */
-export const downloads = writable({});
-let _dlListening = false;
-export async function initDownloadTracker() {
-  const t = typeof window !== 'undefined' ? window.__TAURI__ : null;
-  if (_dlListening || !t?.event?.listen) return;
-  _dlListening = true;
-  await t.event.listen('films-download-progress', (e) => {
-    const d = e.payload;
-    if (!d || d.id == null) return;
-    const pct = d.total ? Math.round((d.received / d.total) * 100) : 0;
-    downloads.update((m) => ({ ...m, [d.id]: { pct, done: !!d.done, error: d.error || null } }));
-  });
-}
-export function markDownloadStarted(id) {
-  downloads.update((m) => ({ ...m, [id]: { pct: 0, done: false, error: null } }));
-}
-
-/* Desktop app: mpv reports the position it stopped at (via a `mpv-progress`
-   event when it quits) so the site's "watched %" updates for mpv sessions too —
-   the browser player can't see into an external mpv. Posts to the playback API. */
-let _mpvListening = false;
-export async function initMpvProgress() {
-  const t = typeof window !== 'undefined' ? window.__TAURI__ : null;
-  if (_mpvListening || !t?.event?.listen) return;
-  _mpvListening = true;
-  await t.event.listen('mpv-progress', async (e) => {
-    const d = e.payload;
-    if (!d || d.id == null || !(d.position > 0)) return;
-    try {
-      await fetch(`/api/playback/${d.id}`, {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ position: d.position })
-      });
-    } catch { /* best-effort */ }
-  });
-}
+/* The catalogue view someone was last looking at, for "back" links: { href, label }. */
+export const lastList = writable({ href: '/', label: 'All films' });

@@ -1,9 +1,6 @@
-// qBittorrent WebUI API (v2) client. Used only as the last-resort path for
-// releases Radarr cannot grab itself — specifically films whose title defeats
-// Radarr's parser (e.g. "…1080 Bruxelles…"), so release/push approves but can't
-// map to a movie. We add the torrent straight to qB, then force-import the
-// finished file into Radarr by movie id (see radarr.js). Pure-ish: settings +
-// fetch are injectable for tests.
+// qBittorrent WebUI client (API v2; qBittorrent 4.x and 5.x). `settings` = { baseUrl: URL, username, password }.
+
+import { createHash } from 'node:crypto';
 
 export class QbError extends Error {
   constructor(message, status = 502) {
@@ -13,104 +10,109 @@ export class QbError extends Error {
   }
 }
 
-const ref = (s) => s.baseUrl.origin;   // qB checks Referer against its own address
+const FINISHED = new Set(['uploading', 'stalledUP', 'pausedUP', 'stoppedUP', 'forcedUP', 'queuedUP', 'checkingUP']);
+export const isComplete = (t) => (t?.progress ?? 0) >= 1 || FINISHED.has(t?.state);
 
-/** Log in and return the `SID=…` cookie string to pass to other calls. */
-export async function login(settings, fetchImpl = globalThis.fetch) {
-  let res;
-  try {
-    res = await fetchImpl(new URL('api/v2/auth/login', settings.baseUrl), {
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded', Referer: ref(settings) },
-      body: new URLSearchParams({ username: settings.username, password: settings.password })
-    });
-  } catch { throw new QbError('Could not reach qBittorrent.'); }
-  if (res.status === 403) throw new QbError('qBittorrent temporarily banned this client (too many failed logins).');
-  const text = await res.text().catch(() => '');
-  if (/fail/i.test(text)) throw new QbError('qBittorrent rejected the credentials.');
-  // Success is HTTP 200 ("Ok.") on older builds or 204 (empty) on current ones —
-  // the real signal is the session cookie, whose name is QBT_SID_<port> now (was
-  // SID). Return the whole name=value so callers send the right Cookie header.
-  const set = res.headers.getSetCookie?.() || [];
-  const raw = set.length ? set.join('\n') : (res.headers.get('set-cookie') || '');
-  const m = /(QBT_SID[^=;\s]*|SID)=([^;]+)/.exec(raw);
-  if (!m) throw new QbError('qBittorrent did not return a session cookie.');
-  return `${m[1]}=${m[2]}`;
+/** Turn a release's links into something qBittorrent can be given reliably: the
+ *  .torrent's bytes, or a magnet. Never a plain URL — qBittorrent fetches those in
+ *  the background and silently drops failures. Null when neither can be had. */
+export async function fetchTorrent({ downloadUrl, magnetUrl }, fetchImpl = globalThis.fetch) {
+  const isMagnet = (u) => /^magnet:/i.test(u || '');
+  let url = downloadUrl;
+  for (let hop = 0; hop < 5 && /^https?:/i.test(url || ''); hop++) {
+    let res;
+    try { res = await fetchImpl(url, { redirect: 'manual', signal: AbortSignal.timeout(30_000) }); } catch { break; }
+    const next = res.headers.get('location');
+    if (next && res.status >= 300 && res.status < 400) { url = isMagnet(next) ? next : new URL(next, url).href; continue; }
+    if (res.ok) {
+      const bytes = Buffer.from(await res.arrayBuffer());
+      if (bytes.length > 20 && bytes[0] === 0x64) return { bytes };      // bencoded dictionary = a real .torrent
+    }
+    break;
+  }
+  const magnet = [url, magnetUrl].find(isMagnet);
+  return magnet ? { magnet } : null;
 }
 
-/** Best-effort: make sure a category exists (qB also auto-creates on add). */
-export async function createCategory(settings, name, cookie, fetchImpl = globalThis.fetch) {
-  try {
-    await fetchImpl(new URL('api/v2/torrents/createCategory', settings.baseUrl), {
-      method: 'POST',
-      headers: { Cookie: cookie, 'content-type': 'application/x-www-form-urlencoded', Referer: ref(settings) },
-      body: new URLSearchParams({ category: name })
-    });
-  } catch { /* already exists / not fatal */ }
-}
-
-// Decide what to hand qB from a fetched download body + a possible magnet.
-// A real .torrent is a bencoded dict — its first byte is 'd' (0x64). Anything
-// else (an indexer proxy 500, an HTML error page) is NOT uploaded, and a plain
-// http(s) URL is NEVER used as a fallback: qB fetches URLs asynchronously and
-// silently drops failures, so a dead link looks "added" but never downloads.
-// Only a genuine magnet: link is an acceptable URL fallback. null => unusable.
-export function torrentSource(buf, magnet) {
-  if (buf && buf.length > 20 && buf[0] === 0x64) return { torrentFile: buf };
-  if (typeof magnet === 'string' && /^magnet:/i.test(magnet)) return { url: magnet };
+/** The hash qBittorrent will know a torrent by, or null if it can't be told. */
+export function infoHash({ bytes, magnet }) {
+  if (magnet) return /xt=urn:btih:([0-9a-f]{40})\b/i.exec(magnet)?.[1].toLowerCase() || null;
+  const text = bytes.toString('latin1');
+  const end = (at) => {                                // the position just after the bencoded value at `at`
+    if (/\d/.test(text[at])) { const colon = text.indexOf(':', at); return colon + 1 + Number(text.slice(at, colon)); }
+    if (text[at] === 'i') return text.indexOf('e', at) + 1;
+    if (text[at] !== 'd' && text[at] !== 'l') return NaN;
+    for (at++; text[at] !== 'e'; ) { at = end(at); if (!(at < text.length)) return NaN; }
+    return at + 1;
+  };
+  for (let at = 1; at < text.length && text[at] !== 'e'; ) {
+    const value = end(at), after = end(value);
+    if (!(after <= text.length)) return null;
+    if (text.slice(at, value) === '4:info') return createHash('sha1').update(bytes.subarray(value, after)).digest('hex');
+    at = after;
+  }
   return null;
 }
 
-/** Add a torrent, with a category + tags. Prefer uploading the .torrent bytes
- *  (synchronous, reliable) over handing qB a URL (qB fetches URLs asynchronously,
- *  which can silently fail to materialise). Falls back to a URL/magnet. */
-export async function addTorrent(settings, { url, torrentFile, filename, category, tags }, cookie, fetchImpl = globalThis.fetch) {
-  const fd = new FormData();
-  if (torrentFile) fd.append('torrents', new Blob([torrentFile], { type: 'application/x-bittorrent' }), filename || 'film.torrent');
-  else fd.append('urls', url);
-  if (category) fd.append('category', category);
-  if (tags) fd.append('tags', tags);
-  const res = await fetchImpl(new URL('api/v2/torrents/add', settings.baseUrl), {
-    method: 'POST', headers: { Cookie: cookie, Referer: ref(settings) }, body: fd
-  });
-  if (res.status === 409) return true;                                   // already added
-  const text = (await res.text().catch(() => '')).trim();
-  if (res.status < 200 || res.status >= 300) throw new QbError(`qBittorrent refused the torrent (HTTP ${res.status}).`);
-  if (/^fails\.?$/i.test(text)) throw new QbError('qBittorrent could not add the torrent.');   // older qB
-  // qB 5.x returns JSON counts (HTTP 202). Only a pure failure means nothing was
-  // accepted or queued; success_count/pending_count > 0 both mean it took it.
-  if (text.startsWith('{')) {
+export function createQb(settings, fetchImpl = globalThis.fetch) {
+  const Referer = settings.baseUrl.origin;             // qBittorrent checks it against its own address
+  let cookie = null;
+
+  async function login() {
+    let res;
     try {
-      const j = JSON.parse(text);
-      if ((j.success_count ?? 0) === 0 && (j.pending_count ?? 0) === 0 && (j.failure_count ?? 0) > 0)
-        throw new QbError('qBittorrent rejected the torrent link.');
-    } catch (e) { if (e instanceof QbError) throw e; }
+      res = await fetchImpl(new URL('api/v2/auth/login', settings.baseUrl), {
+        method: 'POST', headers: { Referer }, body: new URLSearchParams({ username: settings.username, password: settings.password })
+      });
+    } catch { throw new QbError('Could not reach qBittorrent.'); }
+    // 200 "Ok." on older versions, an empty 204 on newer; the cookie is the real sign of success.
+    const m = /((?:QBT_)?SID[^=;\s]*)=([^;]+)/.exec((res.headers.getSetCookie?.() || []).join('\n') || res.headers.get('set-cookie') || '');
+    if (!m) throw new QbError(res.status === 403 ? 'qBittorrent has temporarily blocked this server after failed logins.' : 'qBittorrent rejected the login.');
+    cookie = `${m[1]}=${m[2]}`;
   }
-  return true;
-}
 
-/** List torrents, optionally filtered by category and/or tag. */
-export async function listTorrents(settings, { category, tag } = {}, cookie, fetchImpl = globalThis.fetch) {
-  const u = new URL('api/v2/torrents/info', settings.baseUrl);
-  if (category) u.searchParams.set('category', category);
-  if (tag) u.searchParams.set('tag', tag);
-  const res = await fetchImpl(u, { headers: { Cookie: cookie, Referer: ref(settings) } });
-  if (res.status !== 200) throw new QbError(`qBittorrent list failed (HTTP ${res.status}).`);
-  const body = await res.json().catch(() => null);
-  return Array.isArray(body) ? body : [];
-}
+  async function call(path, body, retry = true) {
+    if (!cookie) await login();
+    let res;
+    try {
+      res = await fetchImpl(new URL(`api/v2/torrents/${path}`, settings.baseUrl), {
+        headers: { Cookie: cookie, Referer }, ...(body ? { method: 'POST', body } : {})
+      });
+    } catch { throw new QbError('Could not reach qBittorrent.'); }
+    if (res.status === 403 && retry) { cookie = null; return call(path, body, false); }
+    return res;
+  }
+  const form = (o) => new URLSearchParams(o);
 
-/** Add or remove tags on torrents (hashes: string or array). */
-export async function setTags(settings, hashes, tags, add, cookie, fetchImpl = globalThis.fetch) {
-  const endpoint = add ? 'addTags' : 'removeTags';
-  const res = await fetchImpl(new URL(`api/v2/torrents/${endpoint}`, settings.baseUrl), {
-    method: 'POST',
-    headers: { Cookie: cookie, 'content-type': 'application/x-www-form-urlencoded', Referer: ref(settings) },
-    body: new URLSearchParams({ hashes: Array.isArray(hashes) ? hashes.join('|') : hashes, tags })
-  });
-  return res.status === 200;
+  return {
+    async list(tag = null) {
+      const res = await call(tag ? `info?tag=${encodeURIComponent(tag)}` : 'info');
+      if (!res.ok) throw new QbError(`qBittorrent returned HTTP ${res.status}.`);
+      return res.json();
+    },
+    async add(torrent, { category, tags }) {
+      await call('createCategory', form({ category }));                 // fails harmlessly if it exists
+      const fd = new FormData();
+      if (torrent.bytes) fd.append('torrents', new Blob([torrent.bytes], { type: 'application/x-bittorrent' }), 'film.torrent');
+      else fd.append('urls', torrent.magnet);
+      fd.append('category', category);
+      fd.append('tags', tags);
+      const res = await call('add', fd);
+      const text = (await res.text()).trim();
+      let counts = null;
+      try { counts = JSON.parse(text); } catch { /* 4.x answers in plain text */ }
+      const refused = counts && !counts.success_count && !counts.pending_count && counts.failure_count;
+      if (res.ok && !/^fails/i.test(text) && !refused) return;
+      // Refused because it already has this torrent? Then that one will do.
+      const hash = infoHash(torrent);
+      if (!hash || !(await this.list()).some((t) => t.hash === hash)) throw new QbError('qBittorrent refused the torrent.');
+      await call('addTags', form({ hashes: hash, tags }));
+    },
+    untag: (hash, tags) => call('removeTags', form({ hashes: hash, tags })),
+    remove: (hashes) => call('delete', form({ hashes: hashes.join('|'), deleteFiles: 'true' })),
+    async export(hash) {
+      const res = await call(`export?hash=${encodeURIComponent(hash)}`);
+      return res.ok ? Buffer.from(await res.arrayBuffer()) : null;
+    }
+  };
 }
-
-// qB states that mean the download is finished (seeding/complete).
-export const DONE_STATES = new Set(['uploading', 'stalledUP', 'pausedUP', 'forcedUP', 'queuedUP', 'checkingUP']);
-export function isComplete(t) { return (t?.progress ?? 0) >= 1 || DONE_STATES.has(t?.state); }
