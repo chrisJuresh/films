@@ -2,15 +2,15 @@
 // fragment for every keyframe, each with the time its picture starts and ends.
 
 const HEADER = 8;
-function* boxes(buf, start = 0, end = buf.length) {
+export function* boxes(buf, start = 0, end = buf.length) {
   while (start + HEADER <= end) {
     const size = buf.readUInt32BE(start);
-    if (size < HEADER) return;
+    if (size < HEADER || start + size > end) return;
     yield { type: buf.toString('latin1', start + 4, start + 8), start: start + HEADER, end: start + size };
     start += size;
   }
 }
-const inside = (buf, box, type) => [...boxes(buf, box.start, box.end)].filter((b) => b.type === type);
+export const inside = (buf, box, type) => [...boxes(buf, box.start, box.end)].filter((b) => b.type === type);
 
 function videoTrack(header) {
   const moov = [...boxes(header)].find((b) => b.type === 'moov');

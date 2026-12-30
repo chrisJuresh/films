@@ -23,10 +23,11 @@ function element(buf, at) {
   const id = number(true), size = id && number(false);
   return size && { id: id.value, start: at, end: size.unknown ? Infinity : at + size.value };
 }
+/** The elements inside another, up to the first that is damaged. */
 function* children(buf, start = 0, end = buf.length) {
-  for (let e; start < end && (e = element(buf, start)); start = e.end) yield e;
+  for (let e; start < end && (e = element(buf, start)) && e.end <= end; start = e.end) yield e;
 }
-const uint = (buf, e) => { let v = 0; for (let i = e.start; i < e.end; i++) v = v * 256 + buf[i]; return v; };
+const uint = (buf, e) => { if (e.end - e.start > 8) return NaN; let v = 0; for (let i = e.start; i < e.end; i++) v = v * 256 + buf[i]; return v; };
 
 /** The video's keyframe times in seconds, or null if the file has no usable index. */
 export async function matroskaKeyframes(path) {
@@ -42,12 +43,13 @@ export async function matroskaKeyframes(path) {
     };
 
     const head = await read(0, 64 * 1024);
-    const segment = [...children(head)].find((e) => e.id === SEGMENT);
+    let segment = element(head, 0);
+    while (segment && segment.id !== SEGMENT) segment = element(head, segment.end);
     if (!segment) return null;
 
     const found = new Map();                               // id -> content
-    let at = segment.start;
-    while (!found.has(CUES) || !found.has(INFO) || !found.has(TRACKS)) {
+    let at = segment.start, looked = 0;
+    while (looked++ < 1000 && !(found.has(CUES) && found.has(INFO) && found.has(TRACKS))) {
       const e = element(await read(at, 16), 0);
       if (!e || e.id === CLUSTER || !Number.isFinite(e.end)) break;       // the film itself starts here
       if ([SEEK_HEAD, INFO, TRACKS, CUES].includes(e.id)) {
@@ -86,7 +88,7 @@ export async function matroskaKeyframes(path) {
         if (e.id === CUE_TIME) time = uint(cues, e);
         else if (e.id === CUE_POSITIONS) for (const p of children(cues, e.start, e.end)) isVideo ||= p.id === CUE_TRACK && uint(cues, p) === video;
       }
-      if (isVideo && time !== null) times.push(time * seconds);
+      if (isVideo && time >= 0 && time !== null) times.push(time * seconds);
     }
     return times.length ? [...new Set(times)].sort((a, b) => a - b) : null;
   } finally { await file.close(); }
