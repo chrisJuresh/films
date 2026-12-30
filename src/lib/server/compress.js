@@ -153,8 +153,12 @@ export function encodeArgs(info, src, out, crf) {
       codec.push(`-c:t:${t++}`, 'copy');
     }
   }
+  // Which tracks are on by default comes along from the film. Left to itself, ffmpeg switches the first
+  // subtitles on in a film where none are; it leaves them all alone once it's told about any one track.
+  const marks = Object.entries(v.disposition || {}).filter(([, set]) => set).map(([name]) => name);
   return ['-hide_banner', '-nostdin', '-y', '-v', 'error', ...decode, '-i', src, ...map,
     '-vf', pictureFilter(v), ...pictureCodec(crf), ...codec,
+    '-disposition:v:0', marks.join('+') || '0',
     '-max_muxing_queue_size', '9999', '-cues_to_front', '1', '-progress', 'pipe:1', '-nostats', '-f', 'matroska', out];
 }
 

@@ -111,21 +111,25 @@ test('no speaker is left out', async (t) => {
   }
 });
 
-test('languages, titles and fonts come along', async (t) => {
+test('languages, titles, fonts and which tracks are on come along', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'films-compress-real-'));
   const src = join(dir, 'in.mkv'), out = join(dir, 'out.mkv');
   writeFileSync(join(dir, 's.srt'), '1\n00:00:00,000 --> 00:00:01,000\nHello\n');
   writeFileSync(join(dir, 'f.ttf'), 'not really a font');
   try {
     await run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=24:duration=1', '-f', 'lavfi', '-i', 'sine=duration=1', '-i', join(dir, 's.srt'),
-      '-map', '0', '-map', '1', '-map', '1', '-map', '2', '-c:v', 'mpeg4', '-c:a', 'flac', '-c:s', 'srt', '-metadata:s:a:0', 'language=fre', '-metadata:s:a:1', 'title=Commentary',
-      '-metadata:s:s:0', 'language=eng', '-attach', join(dir, 'f.ttf'), '-metadata:s:t', 'mimetype=font/ttf', src]);
+      '-map', '0', '-map', '1', '-map', '1', '-map', '2', '-map', '2', '-c:v', 'mpeg4', '-c:a', 'flac', '-c:s', 'srt', '-metadata:s:a:0', 'language=fre', '-metadata:s:a:1', 'title=Commentary',
+      '-metadata:s:s:0', 'language=eng',
+      '-disposition:a:0', '0', '-disposition:a:1', 'default+comment', '-disposition:s:0', '0', '-attach', join(dir, 'f.ttf'), '-metadata:s:t', 'mimetype=font/ttf', src]);
   } catch (e) { if (e.code === 'ENOENT') return t.skip('needs ffmpeg'); throw e; }
   await run('ffmpeg', encodeArgs(await probe(src), src, out, 30));
   const made = await probe(out);
-  assert.deepEqual(made.streams.map((s) => (s.codec_type === 'attachment' ? 'attachment' : s.codec_name)), ['av1', 'opus', 'opus', 'subrip', 'attachment']);
+  assert.deepEqual(made.streams.map((s) => (s.codec_type === 'attachment' ? 'attachment' : s.codec_name)), ['av1', 'opus', 'opus', 'subrip', 'subrip', 'attachment']);
   assert.deepEqual([made.streams[1].tags.language, made.streams[2].tags.title, made.streams[3].tags.language], ['fre', 'Commentary', 'eng']);
-  const font = (info) => info.streams[4].tags.filename;               // ffmpeg on Windows names it by its full path
+  const on = (info) => info.streams.map((s) => Object.keys(s.disposition).filter((k) => s.disposition[k]).join('+'));
+  assert.deepEqual(on(await probe(src)).slice(1), ['', 'default+comment', '', '', '']);
+  assert.deepEqual(on(made), on(await probe(src)));                  // subtitles that are off must not switch themselves on
+  const font = (info) => info.streams[5].tags.filename;               // ffmpeg on Windows names it by its full path
   assert.match(font(made), /f\.ttf$/);
   assert.equal(font(made), font(await probe(src)));
 });
