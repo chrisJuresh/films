@@ -36,6 +36,10 @@ npm run build -- --no-sign                 # make an installer
 cd src-tauri && cargo test
 ```
 
+Windows uses `src-tauri/windows.ico` instead, which is in git. Up to 40 px it holds the simpler drawing in
+`windows-small.svg`, drawn again for each size so its edges fall on whole pixels, and from 48 px the
+full icon. The first picture in it, 144 px, is the one the taskbar and title bar shrink.
+
 Pushing a change under `desktop/` to `main` builds the installers on GitHub and publishes them as
 `films-desktop-v<version>`. Set the version in `tauri.conf.json`, `Cargo.toml` and `package.json`.
 
