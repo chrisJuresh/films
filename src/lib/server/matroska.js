@@ -5,7 +5,7 @@ import { open } from 'node:fs/promises';
 
 const SEGMENT = 0x18538067, SEEK_HEAD = 0x114d9b74, SEEK = 0x4dbb, SEEK_ID = 0x53ab, SEEK_POSITION = 0x53ac;
 const INFO = 0x1549a966, TIMESTAMP_SCALE = 0x2ad7b1, TRACKS = 0x1654ae6b, TRACK = 0xae, TRACK_NUMBER = 0xd7, TRACK_TYPE = 0x83;
-const CUES = 0x1c53bb6b, CUE_POINT = 0xbb, CUE_TIME = 0xb3, CUE_POSITIONS = 0xb7, CUE_TRACK = 0xf7, CLUSTER = 0x1f43b675;
+const CUES = 0x1c53bb6b, CUE_POINT = 0xbb, CUE_TIME = 0xb3, CUE_POSITIONS = 0xb7, CUE_TRACK = 0xf7, CUE_CLUSTER = 0xf1, CLUSTER = 0x1f43b675;
 const MAX_ELEMENT = 64e6;                                 // far more than any real index
 
 /** An element's id, and where its content starts and ends. Null if cut short. */
@@ -29,7 +29,8 @@ function* children(buf, start = 0, end = buf.length) {
 }
 const uint = (buf, e) => { if (e.end - e.start > 8) return NaN; let v = 0; for (let i = e.start; i < e.end; i++) v = v * 256 + buf[i]; return v; };
 
-/** The video's keyframe times in seconds, or null if the file has no usable index. */
+/** The video's keyframes, or null if the file has no usable index: their `times` in seconds, and how
+ *  many `bytes` into the file each is. */
 export async function matroskaKeyframes(path) {
   const file = await open(path);
   try {
@@ -80,16 +81,20 @@ export async function matroskaKeyframes(path) {
       const type = parts.find((e) => e.id === TRACK_TYPE), number = parts.find((e) => e.id === TRACK_NUMBER);
       if (type && number && uint(tracks, type) === 1) { video = uint(tracks, number); break; }
     }
-    const times = [];
+    const places = new Map();                              // time -> place
     for (const point of children(cues)) {
       if (point.id !== CUE_POINT) continue;
-      let time = null, isVideo = false;
+      let time = null, place = null;
       for (const e of children(cues, point.start, point.end)) {
         if (e.id === CUE_TIME) time = uint(cues, e);
-        else if (e.id === CUE_POSITIONS) for (const p of children(cues, e.start, e.end)) isVideo ||= p.id === CUE_TRACK && uint(cues, p) === video;
+        else if (e.id === CUE_POSITIONS) {
+          const parts = [...children(cues, e.start, e.end)], cluster = parts.find((p) => p.id === CUE_CLUSTER);
+          if (parts.some((p) => p.id === CUE_TRACK && uint(cues, p) === video)) place ??= segment.start + (cluster ? uint(cues, cluster) : NaN);
+        }
       }
-      if (isVideo && time >= 0 && time !== null) times.push(time * seconds);
+      if (place !== null && time >= 0 && time !== null && !places.has(time)) places.set(time, place);
     }
-    return times.length ? [...new Set(times)].sort((a, b) => a - b) : null;
+    const all = [...places].sort(([a], [b]) => a - b);
+    return all.length ? { times: all.map(([time]) => time * seconds), bytes: all.map(([, place]) => place) } : null;
   } finally { await file.close(); }
 }
