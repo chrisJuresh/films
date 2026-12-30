@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { matroskaKeyframes } from '../src/lib/server/matroska.js';
-import { codecName, cutAt, directType, filmFile, headerFor, masterPlaylist, playlist, segmentFor, stopPlaying, versions } from '../src/lib/server/streaming.js';
+import { codecName, cutAt, directType, filmFile, headerFor, masterPlaylist, onConverting, playlist, segmentFor, stopPlaying, versions } from '../src/lib/server/streaming.js';
 
 const skip = spawnSync('ffmpeg', ['-version']).status !== 0 && 'ffmpeg is not installed';
 const dir = mkdtempSync(join(tmpdir(), 'films-stream-'));
@@ -117,6 +117,32 @@ test('stopping while a segment is being made lets go of the request', { skip }, 
   const waiting = segmentFor('player-4', film, '1080', 3);
   stopPlaying('player-4');
   await assert.rejects(waiting, /moved on/);
+});
+
+test('other work is asked to make way only while someone waits for a conversion', { skip }, async () => {
+  const film = await filmFile(avi), copied = await filmFile(mkv), said = [];
+  stopPlaying('player-3');
+  onConverting((on) => said.push(on));
+  await segmentFor('player-1', copied, 'original', 0);
+  assert.deepEqual(said, []);                                                // copying is no work
+  const first = segmentFor('player-1', film, '720', 2);
+  assert.deepEqual(said, [true]);                                            // at once, before it starts
+  await first;
+  assert.deepEqual(said, [true, false]);
+  await new Promise((done) => setTimeout(done, 500));
+  for (const n of [3, 4, 5]) await segmentFor('player-1', film, '720', n);    // these were ready
+  assert.deepEqual(said, [true, false]);
+  const [a, b] = [segmentFor('player-1', film, '720', 25), segmentFor('player-2', film, '1080', 20)];
+  assert.deepEqual(said, [true, false, true]);
+  stopPlaying('player-1');
+  await assert.rejects(a);
+  assert.equal(said.length, 3);                                              // the other one still waits
+  stopPlaying('player-2');
+  await assert.rejects(b);
+  assert.deepEqual(said, [true, false, true, false]);
+  await assert.rejects(segmentFor('player-1', { ...film, path: join(dir, 'gone.avi') }, '720', 0));
+  assert.equal(said.at(-1), false);                                          // also when it fails
+  onConverting(() => {});
 });
 
 test('a player that asks for another quality lets go of the first', { skip }, async () => {

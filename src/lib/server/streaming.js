@@ -251,6 +251,17 @@ export function ffmpegArgs(film, quality, start, way) {
     '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof+frag_discont', 'pipe:1'];
 }
 
+const _behind = new Set();                                // sessions converting something a viewer is waiting for
+let _onConverting = () => {};
+/** Be told (true or false) when viewers start or stop waiting for the server to convert something, so
+ *  that other heavy work can make way. Not while a film plays on with plenty ready. */
+export function onConverting(listener) { _onConverting = listener; if (_behind.size) listener(true); }
+function behind(session, is) {
+  const before = _behind.size > 0;
+  if (is) _behind.add(session); else _behind.delete(session);
+  if (before !== _behind.size > 0) _onConverting(!before);
+}
+
 const _headers = new Map();                               // film, quality and way -> the MP4 header, the same for every segment
 class Session {
   #cuts; #first; #proc; #ready = new Map(); #parts = []; #making; #wanted; #waiting = new Set(); #ended = null; #ways; #known; #works = false;
@@ -262,6 +273,7 @@ class Session {
     this.#first = this.#making = this.#wanted = first;
     this.#known = _way.get(film.path)?.way;
     this.#ways = this.#known ? [this.#known] : waysFor(film);
+    this.#hurry();
     this.#start();
   }
   get failed() { return !!this.#ended?.error; }
@@ -325,7 +337,8 @@ class Session {
     for (const [n, segment] of this.#ready) if (n > this.#wanted) { ahead++; bytes += segment.length; }
     if (ahead >= AHEAD || (ahead && bytes >= AHEAD_BYTES)) this.#proc.stdout.pause(); else this.#proc.stdout.resume();
   }
-  #tell() { for (const look of [...this.#waiting]) look(); }
+  #hurry() { behind(this, this.quality !== 'original' && !this.#ended && !this.#ready.has(this.#wanted)); }
+  #tell() { this.#hurry(); for (const look of [...this.#waiting]) look(); }
   #until(have) {
     return new Promise((resolve, reject) => {
       const look = () => {
@@ -346,6 +359,7 @@ class Session {
     this.used = Date.now();
     this.#wanted = n;
     for (const old of this.#ready.keys()) if (old < n - 1) this.#ready.delete(old);
+    this.#hurry();
     this.#pace();
     return this.#until(() => this.#ready.get(n)).finally(() => { this.used = Date.now(); });
   }
