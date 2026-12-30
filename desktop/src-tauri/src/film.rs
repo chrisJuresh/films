@@ -881,7 +881,7 @@ impl Film {
         }
         let speed = state.speed.reliable().filter(|_| length > 0.0);
         let Some(speed) = speed else {
-            return Some(pace::message(None)).filter(|_| !state.full);
+            return (!state.full).then(|| pace::message(None));
         };
         let even = Profile::even(length, self.total);
         let (profile, speed) = match profile {
