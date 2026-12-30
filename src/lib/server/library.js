@@ -41,7 +41,8 @@ function downloads() {
 
 export const downloadsConfigured = () => !!downloads();
 
-export const compressing = () => downloadsConfigured() && env.COMPRESS !== '0';
+/** Only once it has been told where: a whole library of copies mustn't land on whichever disk is there. */
+export const compressing = () => downloadsConfigured() && !!env.COMPRESSED_DIR && env.COMPRESS !== '0';
 let _compressor;
 export const compressor = () => (_compressor ??= createCompressor({
   store: compressedStore(), resolve: resolveSource, dir: COMPRESSED_DIR, onDone: dropOldCopy,

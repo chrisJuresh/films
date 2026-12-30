@@ -108,7 +108,7 @@ That's a working catalogue with typographic posters. Everything else is opt-in v
 | `QBITTORRENT_URL`, `QBITTORRENT_USER`, `QBITTORRENT_PASS` | Last-resort downloads Radarr won't accept |
 | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | Desktop-app auth (mpv/downloader) through Cloudflare Access |
 | `VAAPI_DEVICE`, `MEDIA_ROOTS`, `RADARR_MEDIA_PREFIX` | iGPU transcoding + media-path mapping |
-| `COMPRESSED_DIR`, `COMPRESSED_RESERVE_GB`, `COMPRESS_FFMPEG`, `COMPRESS=0` | Compressed copies: where they go, how much disk to leave free, an ffmpeg with libvmaf, or none at all |
+| `COMPRESSED_DIR`, `COMPRESSED_RESERVE_GB`, `COMPRESS_FFMPEG`, `COMPRESS=0` | Compressed copies: where they go (none are made until this is set), how much disk to leave free, an ffmpeg with libvmaf, or none at all |
 
 Playback features additionally need `ffmpeg`/`ffprobe` on the server (the production image ships them with the Intel VAAPI driver).
 
