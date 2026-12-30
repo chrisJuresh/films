@@ -14,14 +14,33 @@ the website itself.
     the film finished.
   - `download.rs`: saving a film. Interrupted saves resume, in another folder if asked; one save per
     film at a time.
+  - `films.rs` and `film.rs`: the films being watched or saved, see below.
   - `files.rs`: list, name, reveal, move and delete saved films.
-  - `saves.rs`: `saves.json` (in the app's config folder), which records where each film was saved.
+  - `saves.rs`: `saves.json` (in the app's config folder), which records where each film was saved,
+    and `unfinished.json`, which records which parts of unfinished ones are here.
   - `update.rs`: installs a new release when the app opens.
   - `web.rs`: tells the site about a new release, and checks whether the site is up.
 - A new command must be added to `lib.rs` and to `permissions/app.toml`, or it is blocked. A test
   checks this for both pages.
 - The site is updated separately from installed apps, so existing commands, arguments and fields must
   keep working. Only add.
+
+## Watching and saving share one download
+
+mpv doesn't play from the site but from the app (`serve.rs`, only reachable from this PC), and the app
+fetches each part of the film once, for watching and saving alike.
+
+- `film.rs` decides what to fetch: first what the viewer needs, then the gaps they skipped over. It
+  asks the site for one part at a time (`source.rs`), so a skip never wastes what is on its way.
+- `waiting.lua` runs in mpv. It holds the film at the start, after a skip and when it runs dry, until
+  `pace.rs` expects the rest to play without stopping. Pressing play starts it anyway.
+- A film that is only watched is kept in the app's cache folder, about 8 GB around the viewer, or more
+  if it takes that to play through. It is deleted when mpv closes, or when the app next opens.
+- An unfinished save is a `.saving` file, which can have gaps. The `.part` files of version 0.3 have
+  none, and carry on as `.saving` files.
+- If the window is closed while mpv plays, the app stays out of sight until mpv closes.
+- If any of this fails, mpv plays from the site, as in version 0.3. The film is then downloaded twice
+  if it is also being saved. That is always so on a drive that can't hold files with gaps (exFAT).
 
 ## Build
 
@@ -36,6 +55,10 @@ npm run dev                                # run it
 npm run build -- --no-sign                 # make an installer
 cd src-tauri && cargo test
 ```
+
+`cargo test real_mpv -- --ignored --nocapture` plays a film in a real mpv from a slow test server.
+Set `FILMS_TEST_MPV` to the mpv program and `FILMS_TEST_FILM` to a film of about 100 s and 1 MB/s. With
+`FILMS_TEST_OTHER_DRIVE` set to a folder on another drive, `cargo test` also moves films between drives.
 
 Windows uses `src-tauri/windows.ico` instead, which is in git. Up to 40 px it holds the simpler drawing in
 `windows-small.svg`, drawn again for each size so its edges fall on whole pixels, and from 48 px the

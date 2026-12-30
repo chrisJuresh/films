@@ -1,8 +1,8 @@
-//! What is saved on this PC: the saves.json registry, finding a film's file,
-//! and naming new files.
+//! What is saved on this PC: the saves.json registry, unfinished.json for films
+//! that aren't whole yet, finding a film's file, and naming new files.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -12,6 +12,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Manager};
 
 use crate::lock;
+use crate::ranges::Ranges;
 
 const MEDIA: [&str; 5] = ["mkv", "mp4", "m4v", "webm", "avi"];
 
@@ -27,7 +28,9 @@ pub struct Save {
     pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// The unfinished `.part` file, and the size it will have when complete.
+    /// The unfinished file of app 0.3.3 and before, which grew from its start, and the size
+    /// it will have when complete. Now `Unfinished`, in a file of its own: older apps would
+    /// take a file with gaps for a finished film.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub part: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -35,6 +38,34 @@ pub struct Save {
 }
 
 type Registry = BTreeMap<i64, Save>;
+
+/// One film in unfinished.json.
+#[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
+#[serde(default)]
+pub struct Unfinished {
+    pub title: Option<String>,
+    /// Size of the whole film. Only unknown for a save of an older app.
+    pub total: Option<u64>,
+    /// The server's ETag, which changes when the film does.
+    pub tag: Option<String>,
+    /// Two while it is being moved to another drive, the new place first.
+    pub parts: Vec<Part>,
+}
+
+impl Unfinished {
+    /// Which bytes of the film are here.
+    pub fn have(&self) -> Ranges {
+        let parts = self.parts.iter().flat_map(|part| part.have.iter());
+        parts.collect::<Vec<_>>().into()
+    }
+}
+
+/// A file that has some of a film, each byte where it is in the whole.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Part {
+    pub path: PathBuf,
+    pub have: Ranges,
+}
 
 /// Reads either format. The flag is false if anything had to be left out.
 fn parse_registry(text: &str) -> (Registry, bool) {
@@ -77,9 +108,14 @@ pub struct LocalFilm {
     pub movable: bool,
 }
 
+#[derive(Clone)]
 pub struct Store {
     registry: PathBuf,
+    unfinished: PathBuf,
+    /// Where films are saved unless another folder is chosen.
     pub cache: PathBuf,
+    /// For films that are only being watched. Emptied when the app opens.
+    pub watching: PathBuf,
 }
 
 impl Store {
@@ -87,16 +123,19 @@ impl Store {
         let paths = app.path();
         let config = paths.app_config_dir().map_err(|e| e.to_string())?;
         let cache = paths.app_cache_dir().map_err(|e| e.to_string())?;
-        Store::at(&config, &cache.join("films")).map_err(|e| e.to_string())
+        Store::at(&config, &cache).map_err(|e| e.to_string())
     }
 
     pub fn at(config: &Path, cache: &Path) -> io::Result<Store> {
-        fs::create_dir_all(config)?;
-        fs::create_dir_all(cache)?;
-        Ok(Store {
+        let store = Store {
             registry: config.join("saves.json"),
-            cache: cache.to_path_buf(),
-        })
+            unfinished: config.join("unfinished.json"),
+            cache: cache.join("films"),
+            watching: cache.join("watching"),
+        };
+        fs::create_dir_all(config)?;
+        fs::create_dir_all(&store.cache)?;
+        Ok(store)
     }
 
     fn load(&self) -> io::Result<(Registry, bool)> {
@@ -170,14 +209,108 @@ impl Store {
             if !intact {
                 fs::copy(&self.registry, self.registry.with_extension("json.bad"))?;
             }
-            let temp = self.registry.with_extension("json.tmp");
-            let mut file = File::create(&temp)?;
-            file.write_all(&serde_json::to_vec_pretty(&registry)?)?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&temp, &self.registry)
+            replace(&self.registry, &serde_json::to_vec_pretty(&registry)?)
         };
         write().map_err(|e| format!("Couldn't update the list of saved films: {e}"))
+    }
+
+    fn all_unfinished(&self) -> BTreeMap<i64, Unfinished> {
+        fs::read(&self.unfinished)
+            .ok()
+            .and_then(|text| serde_json::from_slice(&text).ok())
+            .unwrap_or_default()
+    }
+
+    /// Record how far a film is, or with None that it is finished or gone.
+    pub fn record(&self, id: i64, film: Option<Unfinished>) -> Result<(), String> {
+        static WRITING: Mutex<()> = Mutex::new(());
+        let _guard = lock(&WRITING);
+        let mut all = self.all_unfinished();
+        let before = all.get(&id);
+        if before == film.as_ref() {
+            return Ok(());
+        }
+        match film {
+            Some(film) => all.insert(id, film),
+            None => all.remove(&id),
+        };
+        serde_json::to_vec(&all)
+            .map_err(io::Error::from)
+            .and_then(|text| replace(&self.unfinished, &text))
+            .map_err(|e| format!("Couldn't update the list of unfinished films: {e}"))
+    }
+
+    /// What there is of a film that isn't whole yet, by this app or an older one.
+    pub fn find_unfinished(&self, id: i64) -> Option<Unfinished> {
+        let recorded = self.all_unfinished().remove(&id);
+        self.unfinished_film(id, recorded, &self.entry(id))
+    }
+
+    fn unfinished_film(
+        &self,
+        id: i64,
+        recorded: Option<Unfinished>,
+        save: &Save,
+    ) -> Option<Unfinished> {
+        let recorded = recorded.and_then(|mut film| {
+            film.parts.retain(|part| part.path.is_file());
+            for part in &mut film.parts {
+                part.have.remove(file_size(&part.path), u64::MAX);
+            }
+            (!film.parts.is_empty()).then_some(film)
+        });
+        recorded.or_else(|| {
+            let path = self.part_file(id, save)?;
+            let have = vec![(0, file_size(&path))].into();
+            Some(Unfinished {
+                title: save.title.clone(),
+                total: save.total,
+                tag: None,
+                parts: vec![Part { path, have }],
+            })
+        })
+    }
+
+    /// Bring a save of an older app into unfinished.json, under a name that app doesn't
+    /// look for. Whenever this is cut short, one of the two still finds the file.
+    pub fn adopt(&self, id: i64, film: &mut Unfinished) -> Result<(), String> {
+        let Some(part) = film.parts.first_mut().filter(|p| is_old_part(&p.path)) else {
+            return Ok(());
+        };
+        let old = part.path.clone();
+        let new = reserve(&old.with_extension(""))
+            .map_err(|e| format!("Couldn't open {}: {e}", old.display()))?;
+        part.path = new.clone();
+        self.record(id, Some(film.clone()))?;
+        fs::rename(&old, &new).map_err(|e| {
+            let _ = self.record(id, None);
+            let _ = fs::remove_file(&new);
+            format!("Couldn't open {}: {e}", old.display())
+        })?;
+        self.update(id, |save| (save.part, save.total) = (None, None))
+    }
+
+    /// Delete what there is of an unfinished film.
+    pub fn discard(&self, id: i64) -> Result<(), String> {
+        while let Some(film) = self.find_unfinished(id) {
+            for Part { path, .. } in film.parts {
+                fs::remove_file(&path)
+                    .map_err(|e| format!("Couldn't delete {}: {e}", path.display()))?;
+            }
+        }
+        self.record(id, None)?;
+        self.update(id, |save| (save.part, save.total) = (None, None))
+    }
+
+    /// Delete what a crash left behind of films that were only being watched.
+    pub fn clean_up(&self) {
+        let unfinished = self.all_unfinished();
+        let parts: Vec<_> = unfinished.values().flat_map(|film| &film.parts).collect();
+        for file in fs::read_dir(&self.watching).into_iter().flatten().flatten() {
+            if !parts.iter().any(|part| part.path == file.path()) {
+                let _ = fs::remove_file(file.path());
+            }
+        }
     }
 
     /// The finished file for a film: where the registry says, else the cache folder.
@@ -199,11 +332,7 @@ impl Store {
         })
     }
 
-    /// The unfinished file for a film, found the same way.
-    pub fn find_part(&self, id: i64) -> Option<PathBuf> {
-        self.part_file(id, &self.entry(id))
-    }
-
+    /// The unfinished file an older app left, found the same way.
     fn part_file(&self, id: i64, save: &Save) -> Option<PathBuf> {
         let registered = save
             .part
@@ -221,7 +350,8 @@ impl Store {
     /// Every film on this PC, once each; a finished file wins over an unfinished one.
     pub fn list(&self) -> Vec<LocalFilm> {
         let mut registry = self.entries();
-        let mut ids: BTreeSet<i64> = registry.keys().copied().collect();
+        let mut unfinished = self.all_unfinished();
+        let mut ids: BTreeSet<i64> = registry.keys().chain(unfinished.keys()).copied().collect();
         for file in fs::read_dir(&self.cache).into_iter().flatten().flatten() {
             let name = file.file_name().to_string_lossy().into_owned();
             let name = name.strip_suffix(".part").unwrap_or(&name);
@@ -232,22 +362,41 @@ impl Store {
         }
         let film = |id: i64| {
             let save = registry.remove(&id).unwrap_or_default();
-            let saved = self.saved_file(id, &save);
-            let complete = saved.is_some();
-            let path = saved.or_else(|| self.part_file(id, &save))?;
-            Some(LocalFilm {
+            let mut film = LocalFilm {
                 id,
-                size: file_size(&path),
-                path: path.to_string_lossy().into_owned(),
-                complete,
-                title: save.title,
-                total: save.total.filter(|_| !complete),
+                size: 0,
+                path: String::new(),
+                complete: true,
+                title: save.title.clone(),
+                total: None,
                 active: false,
                 movable: true,
-            })
+            };
+            if let Some(path) = self.saved_file(id, &save) {
+                film.size = file_size(&path);
+                film.path = path.to_string_lossy().into_owned();
+            } else {
+                let rest = self.unfinished_film(id, unfinished.remove(&id), &save)?;
+                film.size = rest.have().len();
+                film.path = rest.parts[0].path.to_string_lossy().into_owned();
+                film.complete = false;
+                film.title = film.title.or(rest.title);
+                film.total = rest.total;
+            }
+            Some(film)
         };
         ids.into_iter().filter_map(film).collect()
     }
+}
+
+/// Replace a file in one go, so it is never seen half-written.
+fn replace(path: &Path, content: &[u8]) -> io::Result<()> {
+    let temp = path.with_extension("json.tmp");
+    let mut file = File::create(&temp)?;
+    file.write_all(content)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&temp, path)
 }
 
 /// Size of a file; 0 if it isn't there.
@@ -344,12 +493,14 @@ pub fn free_path(wanted: &Path) -> PathBuf {
         .expect("endless names")
 }
 
-/// Create an empty `.part` file for `wanted`, claiming a name nobody else uses.
-pub fn reserve_part(wanted: &Path) -> io::Result<PathBuf> {
+/// Create an empty file to save `wanted` in until it is whole, claiming a name nobody
+/// else uses. The finished film gets the name without `.saving`.
+pub fn reserve(wanted: &Path) -> io::Result<PathBuf> {
     for path in numbered_paths(wanted).filter(|p| !p.exists()) {
-        let part = part_of(&path);
-        match OpenOptions::new().write(true).create_new(true).open(&part) {
-            Ok(_) => return Ok(part),
+        let mut unfinished = path.into_os_string();
+        unfinished.push(".saving");
+        match File::create_new(&unfinished) {
+            Ok(_) => return Ok(unfinished.into()),
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
@@ -357,10 +508,8 @@ pub fn reserve_part(wanted: &Path) -> io::Result<PathBuf> {
     unreachable!("endless names")
 }
 
-fn part_of(path: &Path) -> PathBuf {
-    let mut part = path.as_os_str().to_owned();
-    part.push(".part");
-    part.into()
+fn is_old_part(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "part")
 }
 
 #[cfg(test)]
@@ -500,6 +649,104 @@ mod tests {
         );
     }
 
+    /// Exactly what app 0.3.3 wrote: an entry with `part`, or just a file in the cache folder.
+    #[test]
+    fn adopts_what_an_older_app_left() {
+        let dir = TempDir::new();
+        let store = store(&dir);
+        let part = dir.path("Ran (1985).mkv.part");
+        fs::write(&part, "abcd").unwrap();
+        fs::write(
+            &store.registry,
+            serde_json::json!({"1": {"title": "Ran (1985)", "part": part, "total": 10}})
+                .to_string(),
+        )
+        .unwrap();
+        fs::write(store.cache.join("2.mkv.part"), "abc").unwrap();
+
+        let mut film = store.find_unfinished(1).unwrap();
+        assert_eq!(film.total, Some(10));
+        assert_eq!(film.parts[0].have, vec![(0, 4)].into());
+        store.adopt(1, &mut film).unwrap();
+        let path = dir.path("Ran (1985).mkv.saving");
+        assert_eq!(film.parts[0].path, path);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "abcd");
+        assert!(!part.exists(), "an older app no longer finds it");
+        assert_eq!(store.entry(1), Save::default());
+        assert_eq!(store.find_unfinished(1), Some(film.clone()));
+        store.adopt(1, &mut film).unwrap(); // nothing left to do
+
+        let mut film = store.find_unfinished(2).unwrap();
+        store.adopt(2, &mut film).unwrap();
+        assert_eq!(film.parts[0].path, store.cache.join("2.mkv.saving"));
+        let list = store.list();
+        let list: Vec<_> = list.iter().map(|f| (f.id, f.size, f.complete)).collect();
+        assert_eq!(list, [(1, 4, false), (2, 3, false)]);
+
+        // Cut short before the file was renamed: it is still found the old way.
+        fs::rename(&path, &part).unwrap();
+        store
+            .update(1, |s| s.part = Some(part.to_string_lossy().into()))
+            .unwrap();
+        assert_eq!(store.find_unfinished(1).unwrap().parts[0].path, part);
+        store.discard(1).unwrap();
+        assert!(!part.exists());
+        assert_eq!(store.list().len(), 1);
+    }
+
+    #[test]
+    fn unfinished_films_are_recorded_apart_from_saves() {
+        let dir = TempDir::new();
+        let store = store(&dir);
+        let path = dir.path("Ran (1985).mkv.saving");
+        fs::write(&path, "0123456789").unwrap();
+        let have: Ranges = vec![(0, 2), (6, 9)].into();
+        let film = Unfinished {
+            title: Some("Ran (1985)".into()),
+            total: Some(20),
+            tag: Some("\"a\"".into()),
+            parts: vec![Part { path, have }],
+        };
+        store.record(1, Some(film.clone())).unwrap();
+        assert!(!store.registry.exists(), "older apps never hear of it");
+        assert_eq!(store.find_unfinished(1), Some(film.clone()));
+        let list = store.list();
+        assert_eq!((list[0].size, list[0].total), (5, Some(20)));
+        assert_eq!(list[0].title.as_deref(), Some("Ran (1985)"));
+
+        // A file that turns out shorter doesn't have what was past its end.
+        fs::write(&film.parts[0].path, "0123456").unwrap();
+        let parts = store.find_unfinished(1).unwrap().parts;
+        assert_eq!(parts[0].have, vec![(0, 2), (6, 7)].into());
+
+        fs::remove_file(&film.parts[0].path).unwrap();
+        assert_eq!(store.find_unfinished(1), None);
+        store.discard(1).unwrap();
+        assert!(store.all_unfinished().is_empty());
+    }
+
+    #[test]
+    fn cleans_up_after_a_crash() {
+        let dir = TempDir::new();
+        let store = store(&dir);
+        fs::create_dir_all(&store.watching).unwrap();
+        let (left, moving) = (store.watching.join("1"), store.watching.join("2"));
+        fs::write(&left, "abc").unwrap();
+        fs::write(&moving, "abc").unwrap();
+        let part = Part {
+            path: moving.clone(),
+            have: vec![(0, 3)].into(),
+        };
+        let film = Unfinished {
+            parts: vec![part],
+            ..Default::default()
+        };
+        store.record(2, Some(film)).unwrap();
+        store.clean_up();
+        assert!(!left.exists());
+        assert!(moving.exists(), "on its way into a save");
+    }
+
     #[test]
     fn titles_only_films_that_are_here_and_untitled() {
         let dir = TempDir::new();
@@ -547,17 +794,17 @@ mod tests {
         let dir = TempDir::new();
         let wanted = dir.path("Dr. No (1962).mkv");
         assert_eq!(
-            reserve_part(&wanted).unwrap(),
-            dir.path("Dr. No (1962).mkv.part")
+            reserve(&wanted).unwrap(),
+            dir.path("Dr. No (1962).mkv.saving")
         );
         assert_eq!(
-            reserve_part(&wanted).unwrap(),
-            dir.path("Dr. No (1962) (2).mkv.part")
+            reserve(&wanted).unwrap(),
+            dir.path("Dr. No (1962) (2).mkv.saving")
         );
         fs::write(dir.path("Dr. No (1962) (3).mkv"), "").unwrap();
         assert_eq!(
-            reserve_part(&wanted).unwrap(),
-            dir.path("Dr. No (1962) (4).mkv.part")
+            reserve(&wanted).unwrap(),
+            dir.path("Dr. No (1962) (4).mkv.saving")
         );
         assert_eq!(free_path(&wanted), wanted);
         fs::write(&wanted, "").unwrap();

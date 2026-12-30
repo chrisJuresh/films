@@ -102,7 +102,7 @@ impl Running {
         Running { path, file }
     }
 
-    fn elsewhere(&self) -> bool {
+    pub fn elsewhere(&self) -> bool {
         let mut file = lock(&self.file);
         *file = None;
         let elsewhere = open(&self.path, false).is_err();
