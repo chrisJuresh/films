@@ -17,7 +17,7 @@
 // It is a Matroska file, the only container that holds the picture subtitles from
 // Blu-rays. mpv plays it as it is, and so do browsers, which see a WebM.
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFile } from 'node:fs';
 import { availableParallelism, constants, setPriority, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -47,12 +47,16 @@ export async function selfTest() {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
+// Linux keeps freed memory apart for each thread, and with 180 of them that grew to 12 GB. This holds it at 3.
+const TIDY = { MALLOC_ARENA_MAX: '2', MALLOC_MMAP_THRESHOLD_: '1048576' };
+
 /** Run ffmpeg or ffprobe behind everything else on the machine. Resolves with { out, err }. */
 export function run(command, args, { signal, cwd, onLine } = {}) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Stopped());
-    const p = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], cwd });
+    const p = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], cwd, env: { ...process.env, ...TIDY } });
     try { setPriority(p.pid, constants.priority.PRIORITY_LOW); } catch { /* it just competes a little more */ }
+    if (process.platform === 'linux' && p.pid) writeFile(`/proc/${p.pid}/oom_score_adj`, '1000', () => {});   // if memory runs out, this goes first
     let out = '', err = '', line = '';
     const stop = () => p.kill('SIGKILL');
     signal?.addEventListener('abort', stop, { once: true });
@@ -108,7 +112,7 @@ export function asSeen(v) {
   return HDR.includes(v.color_transfer) ? `,zscale=tin=${v.color_transfer}:pin=bt2020:min=bt2020nc:rin=limited:t=linear:p=bt709:npl=203,format=gbrpf32le,tonemap=tonemap=mobius:param=0.6:desat=0:peak=4.93,zscale=t=bt709:p=bt709:m=bt709:r=limited,format=yuv420p10le` : '';
 }
 const pictureCodec = (crf) => ['-c:v', 'libsvtav1', '-preset', String(PRESET), '-crf', String(crf),
-  '-svtav1-params', 'tune=0:enable-variance-boost=1', '-fps_mode:v', 'passthrough'];   // the boost is for dark, flat areas, where banding shows
+  '-svtav1-params', 'tune=0:enable-variance-boost=1:lp=4', '-fps_mode:v', 'passthrough'];   // the boost is for dark, flat areas, where banding shows; lp=4 needs far less memory than all cores, and is as quick
 
 const LOSSY_AND_PLAYABLE = ['aac', 'mp3', 'opus', 'vorbis'];
 const TEXT_SUBTITLES = ['mov_text', 'text'];

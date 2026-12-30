@@ -80,6 +80,12 @@ services:
       - /mnt/bay6/media:/mnt/bay6/media:ro
       # Must exist and belong to uid 1001 before the container starts (see README).
       - ${FILMS_COMPRESSED:-/mnt/bay6/compressed}:/compressed
+    # Compressing uses every idle core for days, and others share this server. Being at low
+    # priority inside the container doesn't count outside it, so the container gets a small
+    # share of the processor when others want it (they have 1024), and a limit on memory.
+    cpu_shares: 128
+    mem_limit: 8g
+    memswap_limit: 8g
     ports:
       - "127.0.0.1:8100:3000"     # local health checks only (not the tunnel path)
     labels:

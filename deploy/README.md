@@ -117,7 +117,7 @@ comparing them with the original (VMAF). A film that wouldn't get at least a
 fifth smaller keeps its original. How it works, and the numbers to change, are at
 the top of [`compress.js`](../src/lib/server/compress.js).
 
-It runs at the lowest priority but uses every idle core, and takes a few hours a
+It gives way to everything else on the server but uses every idle core (about 3 GB of memory), and takes a few hours a
 film. Progress is on the Downloads page. Make the folder before the first start,
 or Docker makes it as root and the app can't write to it:
 
