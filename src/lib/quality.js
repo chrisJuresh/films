@@ -20,6 +20,12 @@ export function chooserFor(Hls) {
       const check = this._abandonRulesCheck;
       this._abandonRulesCheck = (loaded) => { const { first } = this.fragCurrent?.stats.loading || {}; if (first && performance.now() - first > 4000) check(loaded); };
     }
+    /** Small pieces, such as a black screen, arrive too fast to say much about the connection. */
+    initEstimator() {
+      const estimator = super.initEstimator(), sample = estimator.sample.bind(estimator);
+      estimator.sample = (ms, bytes) => { if (bytes > 1e6 || ms > 500) sample(ms, bytes); };
+      return estimator;
+    }
     findBestLevel(speed, lowest, highest) {
       return bestLevel(this.hls.levels, speed, { lowest, highest, now: this.lastLoadedFragLevel });
     }
