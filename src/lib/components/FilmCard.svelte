@@ -6,6 +6,7 @@
 <script>
   import Poster from './Poster.svelte';
   import Icon from './Icon.svelte';
+  import CopyBadge from './CopyBadge.svelte';
   import { displayDirector, displayTitle, rankLabel, watchedPercent } from '$lib/util.js';
   import { changeStatus, listsOf } from '$lib/status.js';
 
@@ -30,7 +31,7 @@
       <span class="rank" title="Number {film.rank} in the TSPDT ranking">{rankLabel(film.rank)}</span>
     {/if}
     <span class="corner">
-      {#if film.download === 'downloaded'}<span class="lib" title="Ready to watch"><Icon name="play" size={12} /></span>
+      {#if film.download === 'downloaded'}<span class="ready">{#if film.copy}<CopyBadge {...film.copy} />{/if}<span class="lib" title="Ready to watch"><Icon name="play" size={12} /></span></span>
       {:else if film.download === 'downloading'}<span class="lib busy" title="Downloading{film.download_progress != null ? ` · ${film.download_progress}%` : ''}"><Icon name="download" size={13} stroke={2.3} /></span>
       {:else if film.download === 'wanted'}<span class="lib wait" title="Waiting for a release to download"><Icon name="clock" size={13} stroke={2.2} /></span>
       {:else if film.download === 'error'}<span class="lib bad" title="The download needs attention"><Icon name="alert" size={12} stroke={2.2} /></span>{/if}
@@ -75,6 +76,7 @@
   .rank.added { padding: 5px 8px; font-size: 10px; letter-spacing: .1em; background: rgba(20,22,28,.86); color: #f4efe4;
     border: 1px solid rgba(255,255,255,.22); }
   .corner { position: absolute; top: 9px; right: 9px; display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
+  .ready { display: flex; gap: 5px; }
   .new { font-size: 10px; font-weight: 700; letter-spacing: .05em; padding: 4px 7px; border-radius: 6px;
     background: rgba(20,22,28,.86); color: #f3cd80; }
   .lib { width: 23px; height: 23px; border-radius: 7px; display: grid; place-items: center; color: #fff;

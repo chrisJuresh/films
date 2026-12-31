@@ -174,6 +174,17 @@ export function createCompressor({ store, resolve, dir, reserve = 50 * GB, compr
       const film = films.find((f) => f.id_tspdt === id);
       return !film ? { state: 'none' } : film.ours === false ? { state: 'elsewhere' } : { state: 'queued', note: paused };
     },
+    /** What a list of films shows, by id: { state: 'done' | 'working' | 'queued', percent }. Others are left out. */
+    states(ids) {
+      const known = new Map(films.map((f) => [f.id_tspdt, f])), out = {};
+      for (const id of ids) {
+        const film = known.get(id);                  // not there: being replaced, or the library hasn't been read yet
+        const { state, percent } = film ? this.status(id, film.file) : { state: this.copyOf(id) ? 'done' : 'none' };
+        if (state === 'working') out[id] = { state, percent };
+        else if (state === 'done' || state === 'queued') out[id] = { state };
+      }
+      return out;
+    },
     overview() {
       const failed = films.filter((f) => recordOf(f.id_tspdt, f.file)?.state === 'failed');
       return { now: now && { id: now.id, stage: now.stage, percent: now.percent }, left: queue().length, paused,

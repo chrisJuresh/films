@@ -61,6 +61,15 @@ export async function askForCopy(film) {
   compressor().ask(film.id_tspdt, { force: true });
 }
 
+/** Films for a list, each with how its compressed copy is coming along as `copy` (see states() in compressor.js). */
+export async function withCopies(films) {
+  const ids = films.filter((f) => f.download === 'downloaded').map((f) => f.id_tspdt);
+  // Just after a start the queue isn't known yet. Wait for it, but not for long.
+  if (ids.length && !_refreshed) await Promise.race([refreshLibrary(), new Promise((ok) => setTimeout(ok, 1500))]);
+  const states = compressor().states(ids);
+  return films.map((f) => ({ ...f, copy: states[f.id_tspdt] ?? null }));
+}
+
 const target = (film) => ({ id: film.id_tspdt, imdbId: film.imdb_id, tmdbId: isTv(film.title) ? null : film.tmdb_id, title: displayTitle(film.title), year: film.year });
 function configured() {
   const d = downloads();
