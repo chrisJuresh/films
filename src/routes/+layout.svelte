@@ -3,7 +3,7 @@
   import { onMount } from 'svelte';
   import { page, navigating } from '$app/stores';
   import { afterNavigate, goto } from '$app/navigation';
-  import { compressedOnly, counts, lastList } from '$lib/stores.js';
+  import { counts, lastList } from '$lib/stores.js';
   import { LISTS, LIBRARY, currentList, listHref, openList, withParams } from '$lib/lists.js';
   import { RELEASES_URL, appVersion, getUpdate, isApp, startDesktop } from '$lib/desktop.js';
   import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
@@ -24,7 +24,7 @@
   let list = $derived(onCatalogue ? currentList(params) : null);
   let library = $derived(data.demo ? null : data.downloads);
 
-  $effect.pre(() => { counts.set(data.counts); compressedOnly.set(!!data.compressed); });
+  $effect.pre(() => { counts.set(data.counts); });
   const countOf = (key) => (key === 'all' ? data.facets.total : $counts[key]);
 
   /* ---- search ---- */
@@ -157,7 +157,7 @@
 
       {#if library}
         <section class="quality">
-          <h4>Watch and save</h4>
+          <h4>Watch and save by default</h4>
           <QualitySwitch />
           <p>{data.compressed ? 'Smaller copies that look and sound the same.' : 'The full-size files, as they were downloaded.'}</p>
         </section>

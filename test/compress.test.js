@@ -14,7 +14,7 @@ const seed = new DatabaseSync(dbPath);
 seed.exec('CREATE TABLE films (id_tspdt INTEGER PRIMARY KEY, title TEXT)');
 seed.close();
 process.env.TSPDT_DB = dbPath;
-const { compressedStore, setWantsCompressed, wantsCompressed } = await import('../src/lib/server/db.js');
+const { compressedStore, setFilmVersion, setWantsCompressed, wantsCompressed } = await import('../src/lib/server/db.js');
 const { getDb } = await import('../src/lib/server/sqlite.js');
 
 /* ---- choosing a file ---- */
@@ -33,6 +33,23 @@ test('the setting belongs to one person', () => {
   assert.equal(wantsCompressed('you'), false);
   setWantsCompressed('me', false);
   assert.equal(wantsCompressed('me'), false);
+});
+
+test('a choice for one film wins over the default, and only for that film and person', () => {
+  getDb().exec("INSERT INTO films(id_tspdt, title) VALUES(901, 'A'), (902, 'B')");
+  setFilmVersion('me', 901, true);
+  assert.equal(wantsCompressed('me', 901), true);
+  assert.equal(wantsCompressed('me', 902), false);
+  assert.equal(wantsCompressed('me'), false);
+  assert.equal(wantsCompressed('you', 901), false);
+  setWantsCompressed('me', true);
+  setFilmVersion('me', 901, false);
+  assert.equal(wantsCompressed('me', 901), false);
+  assert.equal(wantsCompressed('me', 902), true);
+  setFilmVersion('me', 901, true);                                  // the same as the default: it follows that again
+  setWantsCompressed('me', false);
+  assert.equal(wantsCompressed('me', 901), false);
+  getDb().exec('DELETE FROM films WHERE id_tspdt IN (901, 902)');
 });
 
 /* ---- judging a film ---- */

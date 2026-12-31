@@ -1,18 +1,12 @@
-<script module>
-  // Every switch on the page shows the same choice, straight away.
-  let saving = $state(null);
-</script>
-
 <script>
-  // Which file this person watches and saves: the original, or the compressed copy.
-  // It belongs to their account, so it is the same in the browser and in the app.
+  // Which version of a film this person watches and saves unless they chose for that film (see
+  // VersionPicker). It belongs to their account, so it is the same in the browser and in the app.
   import { invalidate } from '$app/navigation';
   import { page } from '$app/stores';
   import { api } from '$lib/api.js';
   import { toast } from '$lib/stores.js';
-  let { onchange = () => {} } = $props();
-  const id = $props.id();
   const CHOICES = [{ label: 'Original', compressed: false }, { label: 'Compressed', compressed: true }];
+  let saving = $state(null);
   let compressed = $derived(saving ?? !!$page.data.compressed);
 
   async function choose(value) {
@@ -20,15 +14,15 @@
     saving = value;
     try {
       await api('/api/settings', { method: 'POST', body: { compressed: value } });
-      await Promise.all([invalidate('app:library'), onchange()]);
+      await invalidate('app:library');
     } catch (e) { toast(e.message, 'error'); }
     finally { saving = null; }
   }
 </script>
 
-<div class="switch" class:right={compressed} role="radiogroup" aria-label="Which file to watch and save">
+<div class="switch" class:right={compressed} role="radiogroup" aria-label="Which version of a film to watch and save by default">
   {#each CHOICES as c (c.label)}
-    <label><input type="radio" name="quality-{id}" checked={compressed === c.compressed} disabled={saving != null} onchange={() => choose(c.compressed)} />{c.label}</label>
+    <label><input type="radio" name="quality" checked={compressed === c.compressed} disabled={saving != null} onchange={() => choose(c.compressed)} />{c.label}</label>
   {/each}
 </div>
 

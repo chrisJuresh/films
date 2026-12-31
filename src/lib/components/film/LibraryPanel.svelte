@@ -5,9 +5,9 @@
   // Both keep their place as a film goes from "not here" to "ready".
   import Icon from '../Icon.svelte';
   import Menu from '../Menu.svelte';
-  import QualitySwitch from '../QualitySwitch.svelte';
+  import VersionPicker from './VersionPicker.svelte';
   import { api } from '$lib/api.js';
-  import { compressedOnly, confirmAction } from '$lib/stores.js';
+  import { confirmAction } from '$lib/stores.js';
   import { displayTitle, fileSize, folderName, inAppFolder, parentFolder, qualityName, sameFolder, timeLeft } from '$lib/util.js';
   import { isApp, modern, hasMpv, shares, saves, saveFolder, recentFolders, saveToPc, saveElsewhere, cancelSave, removeSave, moveItems, showInFolder,
     chooseSaveFolder, playInApp } from '$lib/desktop.js';
@@ -19,8 +19,9 @@
   let saved = $derived(save?.state === 'saved' || save?.state === 'moving');
   let watch = $derived(now.watch || {});
   let copy = $derived(now.copy || {});
-  let smaller = $derived($compressedOnly && copy.state === 'done');   // what Watch and Save use
+  let smaller = $derived(now.compressed && copy.state === 'done');   // what Watch and Save use
   let watchable = $derived(saved || (now.state === 'unreachable' && watch.copy) || (now.state === 'ready' && (!now.checked || watch.original || watch.copy)));
+  let versions = $derived(now.state === 'ready' && now.checked && watch.original);   // there is something to choose between
   // In the app: mpv, or for a saved film without it, whatever this PC plays videos with.
   let outside = $derived(isApp && ($hasMpv || saved));
 
@@ -57,15 +58,11 @@
   }
   let extras = $derived([
     now.state === 'ready' && { label: 'Get a different release…', hint: 'Replaces the one in your library', icon: 'search', act: onchoose },
-    now.state === 'ready' && watch.original && ['failed', 'queued', 'kept', 'elsewhere'].includes(copy.state) && !copy.next &&
-      { label: copy.state === 'failed' ? 'Try compressing it again' : copy.state === 'kept' ? 'Compress it anyway' : copy.state === 'elsewhere' ? 'Make a compressed copy' : 'Compress it next', hint: copy.state === 'kept' ? 'It won’t save much space' : copy.state === 'elsewhere' ? 'This film wasn’t added here, so it isn’t done by itself' : 'Ahead of the other films', icon: 'video', act: () => library.makeCopy() },
     ...(torrents || []).flatMap((t) => [
       { label: 'Torrent file', hint: t.name, icon: 'download', href: `${library.url}/torrents?hash=${t.hash}`, download: true },
       { label: 'Magnet link', hint: t.name, icon: 'magnet', href: t.magnet }
     ])
   ].filter((x) => x && !(isApp && x.download)));   // the app's window has nowhere to put a download
-
-  let waiting = $derived($compressedOnly ? ' Until then you get the original.' : '');
 
   /* ---- the line underneath ---- */
   const list = (...parts) => parts.filter(Boolean).join(' · ');
@@ -86,8 +83,7 @@
         const f = now.file;
         if (saved) return { good: true, text: list('Saved on this PC', fileSize(save.size)) };
         if (save?.state === 'saving' && $shares) return { text: 'Saving to this PC. You can watch it meanwhile, without downloading it twice.' };
-        if (smaller) return { good: true, text: list('In your library', 'compressed copy', `${fileSize(copy.size)} instead of ${fileSize(f?.size)}`) };
-        return { good: true, text: list('In your library', qualityName(f?.quality), fileSize(f?.size)) };
+        return { good: true, text: list('In your library', qualityName(f?.quality), !versions && fileSize(f?.size)) };
       }
       default: return now.message ? { warn: true, text: now.message } : saved ? { good: true, text: 'Saved on this PC.' } : { text: 'Not in your library yet.' };
     }
@@ -141,7 +137,7 @@
       <Menu label="Save it somewhere else" triggerClass="btn caret" items={folders} />
     </div>
   {:else if watchable && now.state === 'ready'}
-    <a class="btn" href="/api/file/{id}{smaller ? '?copy=1' : $compressedOnly ? '?copy=soon' : ''}" download title="Download the file to this device{now.file?.size ? ` (${fileSize(smaller ? copy.size : now.file.size)})` : ''}"><Icon name="download" size={16} /> Save a copy</a>
+    <a class="btn" href="/api/file/{id}{smaller ? '?copy=1' : now.compressed ? '?copy=soon' : ''}" download title="Download the file to this device{now.file?.size ? ` (${fileSize(smaller ? copy.size : now.file.size)})` : ''}"><Icon name="download" size={16} /> Save a copy</a>
   {/if}
 
   {#if now.state === 'ready' && now.checked && extras.length}<Menu label="More" icon="more" triggerClass="btn quiet square" align="right" items={extras} onopen={findTorrents} busy={!torrents} />{/if}
@@ -152,22 +148,7 @@
   <span>{note.text}{#if note.link}{' '}<a href={note.link[1]} target="_blank" rel="noopener">{note.link[0]}</a>{/if}</span>
 </p>
 {#if save?.state === 'failed'}<p class="note warn"><Icon name="alert" size={14} /> <span>Couldn’t save to this PC: {save.error}</span></p>{/if}
-{#if now.state === 'ready' && now.checked && watch.original}
-  <div class="quality">
-    <QualitySwitch onchange={() => library.refresh()} />
-    {#if copy.state === 'working'}
-      <p class="note"><Icon name="sync" size={14} spin /> <span>{copy.percent == null ? 'Finding the best way to compress it' : `Compressing · ${copy.percent}%`}{waiting}</span></p>
-    {:else if copy.state === 'queued' && ($compressedOnly || copy.next)}
-      <p class="note"><Icon name="clock" size={14} /> <span>{copy.note ? `Compressing is on hold: ${copy.note}` : copy.next ? 'Next to be compressed.' : 'Waiting to be compressed.'}{waiting}</span></p>
-    {:else if copy.state === 'kept' && $compressedOnly}
-      <p class="note"><span>You get the original. {copy.note}</span></p>
-    {:else if copy.state === 'elsewhere' && $compressedOnly}
-      <p class="note"><span>You get the original. Only films added here are compressed by themselves.</span></p>
-    {:else if copy.state === 'failed' && $compressedOnly}
-      <p class="note warn"><Icon name="alert" size={14} /> <span>This film couldn’t be compressed, so you get the original.</span></p>
-    {/if}
-  </div>
-{/if}
+{#if versions}<VersionPicker {library} {saved} />{/if}
 
 <style>
   .cta { display: flex; gap: 9px; flex-wrap: wrap; align-items: stretch; min-height: 46px; }
@@ -183,8 +164,6 @@
   .note.warn { color: var(--warn); }
   .note.good > :global(.icon) { color: var(--free); }
   .note a { color: var(--accent); }
-  .quality { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; margin-top: 14px; }
-  .quality .note { flex: 1 1 240px; margin: 0; }
   @media (max-width: 720px) {
     .cta > .btn, .cta .split { flex: 1 1 auto; }
     .split > .btn { flex: 1; }

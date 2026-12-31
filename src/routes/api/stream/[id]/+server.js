@@ -15,7 +15,7 @@ export async function GET({ params, url, request, locals }) {
     const { path, container } = await filmNamed(film, wanted);
     return fileResponse(path, request.headers.get('range'), { ifRange: request.headers.get('if-range'), ...(container && { type: container }) });
   }
-  const name = url.searchParams.get('about') || (await pickFile(film, { compressed: wantsCompressed(locals.user) })).name;
+  const name = url.searchParams.get('about') || (await pickFile(film, { compressed: wantsCompressed(locals.user, film.id_tspdt) })).name;
   const file = await filmNamed(film, name);
   return json({
     file: name, direct: directType(file), framerate: file.fps, bitrate: file.bitrate, profile: file.profile, versions: versions(file)
