@@ -158,28 +158,31 @@ export function opusRate(a) {
   return Math.max(Math.min(enough, has), 64 * ch);
 }
 
-const EXTRA = /comment|descri|narrat|isolated|music.only|karaoke|trivia/i;
-const isExtra = (s) => !!(s.disposition?.comment || s.disposition?.visual_impaired) || EXTRA.test(s.tags?.title || '');
+const isCommentary = (s) => !!s.disposition?.comment || /comment|trivia/i.test(s.tags?.title || '');
+const isExtra = (s) => isCommentary(s) || !!s.disposition?.visual_impaired || /descri|narrat|isolated|music.only|karaoke/i.test(s.tags?.title || '');
 const languageNames = new Intl.DisplayNames(['en'], { type: 'language' });
+// Where that and Radarr have different names for a language, or one of them is more precise.
+const SAME = { Flemish: 'Dutch', Bangla: 'Bengali', Cantonese: 'Chinese', Mandarin: 'Chinese', Filipino: 'Tagalog', Unknown: null, Original: null };
+const plainName = (name) => { const word = name?.split(' ')[0]; return word in SAME ? SAME[word] : word || null; };      // "Norwegian Bokmål", "Portuguese (Brazil)"
 /** "jpn" -> "Japanese", as Radarr says it, or null if the file doesn't say. */
 function languageOf(stream) {
   const code = stream.tags?.language;
   if (!code || code === 'und') return null;
-  try { return languageNames.of(Intl.getCanonicalLocales(code)[0]).split(' ')[0]; } catch { return null; }   // "Norwegian Bokmål" is Norwegian
+  try { return plainName(languageNames.of(Intl.getCanonicalLocales(code)[0].split('-')[0])); } catch { return null; }
 }
-/** The tracks a copy gets: one soundtrack in the film's own language and one in English, and the
- *  English subtitles. Everything, if it isn't known which language the film's own is. */
+/** The tracks a copy gets: one soundtrack in the film's own language, which goes first and is the one
+ *  switched on, one in English, and the English subtitles. Where it isn't known which language is the
+ *  film's own, or none of the soundtracks is in it, they all stay, as leaving out the wrong one is worse. */
 export function chooseTracks(streams, language) {
+  const own = plainName(language || '');
   const sound = streams.filter((s) => s.codec_type === 'audio' && s.channels);
-  if (!language) return streams;
-  const own = language.split(' ')[0];
-  const main = (list) => list.find((s) => s.disposition?.default) || list[0];
-  const films = sound.filter((s) => !isExtra(s));
-  const inLanguage = (name) => main(films.filter((s) => languageOf(s) === name));
-  // One without a label, or failing that the one that is on by default, is better than losing the film's own sound.
-  const keep = [inLanguage(own) || main(films.filter((s) => !languageOf(s))) || main(films) || main(sound), inLanguage('English')];
-  return streams.filter((s) => (s.codec_type === 'audio' ? keep.includes(s)
-    : s.codec_type !== 'subtitle' || (!isExtra(s) && ['English', null].includes(languageOf(s)))));
+  const films = sound.every(isExtra) ? sound : sound.filter((s) => !isExtra(s));
+  const main = (name) => { const list = films.filter((s) => languageOf(s) === name); return list.find((s) => s.disposition?.default) || list[0]; };
+  const first = own && (main(own) || main(null));
+  if (!first) return streams;
+  const kept = [...new Set([first, main('English')])].filter(Boolean).map((s) => ({ ...s, disposition: { ...s.disposition, default: s === first ? 1 : 0 } }));
+  const rest = streams.filter((s) => s.codec_type !== 'audio' && (s.codec_type !== 'subtitle' || (!isCommentary(s) && ['English', null].includes(languageOf(s)))));
+  return [...rest.filter(isPicture), ...kept, ...rest.filter((s) => !isPicture(s))];
 }
 
 /** ffmpeg's arguments, apart from the video quality search. */
@@ -208,12 +211,12 @@ export function encodeArgs(info, src, out, crf, chip = false) {
   }
   // Which tracks are on by default comes along from the film. Left to itself, ffmpeg switches the first
   // subtitles on in a film where none are; it leaves them all alone once it's told about any one track.
-  const sound = info.streams.filter((s) => s.codec_type === 'audio' && s.channels);
-  const lead = sound.length && !sound.some((s) => s.disposition?.default) ? ['-disposition:a:0', '+default'] : [];   // the one that was on may be gone
-  const marks = Object.entries(v.disposition || {}).filter(([, set]) => set).map(([name]) => name);
+  const marksOf = (stream) => Object.entries(stream.disposition || {}).filter(([, set]) => set).map(([name]) => name).join('+') || '0';
+  const sound = info.streams.filter((stream) => stream.codec_type === 'audio' && stream.channels);
+  const marks = ['-disposition:v:0', marksOf(v), ...sound.flatMap((stream, i) => [`-disposition:a:${i}`, marksOf(stream)])];
   return ['-hide_banner', '-nostdin', '-y', '-v', 'error', ...decode, ...readBy(chip), '-i', src, ...map,
     '-vf', pictureFilter(v), ...pictureCodec(crf), ...codec,
-    '-disposition:v:0', marks.join('+') || '0', ...lead,
+    ...marks,
     '-max_muxing_queue_size', '9999', '-cues_to_front', '1', '-progress', 'pipe:1', '-nostats', '-f', 'matroska', out];
 }
 
@@ -244,6 +247,19 @@ export async function findQuality(attempt, originalSize, { force = false } = {})
     crf = Math.floor((low + high + 1) / 2);
   }
   return !force && best.size > originalSize * WORTHWHILE ? null : best;
+}
+
+/** Reads what ffmpeg says as it goes, and tells `heard` how much is done (from 0 to 1) and written (bytes).
+ *  It counts frames, as the time ffmpeg gives stands still while a film has no subtitles. */
+export function follow(info, heard) {
+  const [frames, seconds] = (info.streams.find(isPicture).avg_frame_rate || '').split('/').map(Number);
+  const total = info.duration * (frames / seconds) || Infinity;
+  let done = 0;
+  return (line) => {
+    const [, name, value] = /^(frame|total_size)=\s*(\d+)/.exec(line) || [];
+    if (name === 'frame') done = value / total;
+    if (name === 'total_size') heard(done, Number(value));
+  };
 }
 
 /** Is a half-made copy (`done` from 0 to 1) going to be too big to be worth having? A film may need
@@ -304,15 +320,10 @@ export async function compress(src, out, { force = false, language = null, signa
   const tooBig = new AbortController();
   try {
     onProgress({ stage: 'compressing', percent: 0 });
-    let written = 0;
-    await run(FFMPEG, encodeArgs(info, src, out, best.crf, chip), { signal: AbortSignal.any([tooBig.signal, ...(signal ? [signal] : [])]), onLine: (line) => {
-      const [, name, value] = /^(total_size|out_time_us)=(\d+)/.exec(line) || [];
-      if (name === 'total_size') written = Number(value);
-      if (name !== 'out_time_us') return;
-      const done = value / 1e6 / info.duration;
+    await run(FFMPEG, encodeArgs(info, src, out, best.crf, chip), { signal: AbortSignal.any([tooBig.signal, ...(signal ? [signal] : [])]), onLine: follow(info, (done, written) => {
       onProgress({ stage: 'compressing', percent: Math.min(99, Math.floor(done * 100)) });
       if (!force && headingOver(written, done, info.size)) tooBig.abort();
-    } });
+    }) });
     // Never let a copy that stops early stand in for the film.
     const made = await probe(out, { signal });
     if (Math.abs(made.duration - info.duration) > Math.max(5, info.duration * 0.01)) throw new Error('The compressed copy came out shorter than the film.');

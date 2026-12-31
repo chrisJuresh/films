@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { chooseTracks, encodeArgs, findQuality, headingOver, lost, makeWay, opusRate, opusSpeakers, pictureFilter, probe, reasonToKeep, run, selfTest, Stopped } from '../src/lib/server/compress.js';
+import { chooseTracks, encodeArgs, findQuality, follow, headingOver, lost, makeWay, opusRate, opusSpeakers, pictureFilter, probe, reasonToKeep, run, selfTest, Stopped } from '../src/lib/server/compress.js';
 import { chooseFile, fileResponse } from '../src/lib/server/media.js';
 import { createCompressor, restUntil } from '../src/lib/server/compressor.js';
 
@@ -111,7 +111,15 @@ test('a copy gets the main soundtrack in the film’s language and in English, a
   assert.deepEqual(kept('French', a('fra'), a('fre')), ['a:fra']);  // the same language, written two ways
   assert.deepEqual(kept('Chinese', a('chi')), ['a:chi']);
   assert.deepEqual(kept('Polish', a(undefined), s(undefined)), ['a:undefined', 's:undefined']);
-  assert.deepEqual(kept('Polish', a('ger'), a('rus', '', on)), ['a:rus']);          // never without sound
+  assert.deepEqual(kept('Japanese', a('ita', '', on), a('eng'), a('jpn')), ['a:jpn', 'a:eng']);           // its own language first, whatever the file has switched on
+  assert.deepEqual(chooseTracks([a('eng', '', on), a('jpn')], 'Japanese').map((x) => x.disposition.default), [1, 0]);
+  assert.deepEqual(kept('Bengali', a('eng', '', on), a('ben')), ['a:ben', 'a:eng']);
+  assert.deepEqual(kept('Chinese', a('ger'), a('yue')), ['a:yue']);
+  assert.deepEqual(kept('Flemish', a('fre'), a('dut')), ['a:dut']);
+  assert.deepEqual(kept('Portuguese (Brazil)', a('spa'), a('pt-BR')), ['a:pt-BR']);
+  assert.deepEqual(kept('Original', a('ita', '', on), a('fre')), ['a:ita', 'a:fre']);
+  assert.deepEqual(kept('Polish', a('ger'), a('rus', '', on)), ['a:ger', 'a:rus']); // none of these is it, so don't guess
+  assert.deepEqual(kept('English', a('eng'), s('eng', 'SDH (describes sounds)'), s('eng', 'Signs & Karaoke')).length, 3);
   assert.deepEqual(kept('Polish', a('pol', 'Commentary')), ['a:pol Commentary']);
   assert.equal(kept(null, a('ita'), a('eng'), s('ger')).length, 3); // can't tell, so leave nothing out
 });
@@ -188,7 +196,7 @@ test('languages, titles, fonts and which tracks are on come along', async (t) =>
   const french = await probe(src);                                  // the soundtrack that was switched on isn't in this copy
   french.streams = chooseTracks(french.streams, 'French');
   await run('ffmpeg', encodeArgs(french, src, out, 30));
-  assert.deepEqual(on(await probe(out)).slice(1, 4), ['default', '', '']);
+  assert.deepEqual(on(await probe(out)).slice(1, 3), ['default', '']);
 });
 
 test('a download that comes back for more never gets the rest of another file', async () => {
@@ -223,6 +231,19 @@ test('works through the library newest first, once', async () => {
   assert.deepEqual({ ...c.overview(), failed: 0 }, { now: null, left: 0, paused: null, failed: 0, done: 3, before: 3000, after: 12 });
 });
 
+test('progress doesn’t stand still in a film with few subtitles', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'films-compress-sparse-')), src = join(dir, 'in.mkv');
+  writeFileSync(join(dir, 's.srt'), '1\n00:00:00,000 --> 00:00:01,000\nHello\n');
+  try {
+    await run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=24:duration=40', '-i', join(dir, 's.srt'), '-map', '0', '-map', '1', '-c:v', 'mpeg4', '-c:s', 'srt', src]);
+  } catch (e) { if (e.code === 'ENOENT') return t.skip('needs ffmpeg'); throw e; }
+  const info = await probe(src), heard = [];
+  await run('ffmpeg', encodeArgs(info, src, join(dir, 'out.mkv'), 40), { onLine: follow(info, (done, written) => heard.push([done, written])) });
+  const [done, written] = heard.at(-1);
+  assert.ok(Math.abs(done - 1) < 0.02 && written > 0, `${done}`);
+  assert.ok(heard.some(([d]) => d > 0.1 && d < 0.9), JSON.stringify(heard));
+});
+
 test('films Radarr got from elsewhere are only done when someone asks', async () => {
   const languages = [];
   const { c, order } = setup(async (src, out, { language }) => { languages.push(language); writeFileSync(out, 'copy'); return { size: 4 }; });
@@ -245,6 +266,7 @@ test('nothing is started during the nightly jobs', async () => {
   assert.equal(restUntil('02:50-04:30', at('02:50')), 100 * 60_000);
   assert.equal(restUntil('02:50-04:30', at('04:30')), 0);
   assert.equal(restUntil(undefined, at('03:00')), 0);
+  assert.deepEqual(['22:59', '23:30', '03:00', '05:00'].map((t) => restUntil('23:00-05:00', at(t)) / 60_000), [0, 330, 120, 0]);
   let left = 20;
   const { c, order } = setup(null, { rest: () => left });
   await c.setLibrary([entry(1)]);
@@ -308,6 +330,10 @@ test('a full disk stops it without blaming the film', async () => {
   await later.setLibrary([entry(1)]);
   assert.match(later.overview().paused, /disk/);
   assert.equal(compressedStore().get(1), null);
+  const { c: other } = setup(async (src, out, { room }) => { room(999_950); throw new Error('unreachable'); });
+  await other.setLibrary([{ ...entry(1), ours: false }]);
+  await other.ask(1, { force: true });
+  assert.equal(other.status(1, entry(1).file).next, true);          // someone asked, so it isn't forgotten
 });
 
 test('replacing a film while it is being compressed starts over with the new one', async () => {

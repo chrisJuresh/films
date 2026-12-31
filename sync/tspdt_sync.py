@@ -494,6 +494,7 @@ def _merge_manual_film(cur: sqlite3.Cursor, manual: sqlite3.Row | tuple,
                        ["id_tspdt", "cf_user", "position", "duration", "updated_at"], source_id, target_id)
     _copy_rows_to_film(cur, "film_download",
                        ["id_tspdt", "state", "progress"], source_id, target_id)
+    _copy_rows_to_film(cur, "film_requested", ["id_tspdt"], source_id, target_id)
     _copy_rows_to_film(cur, "film_cert",
                        ["id_tspdt", "country", "cert"], source_id, target_id, replace=False)
     _copy_rows_to_film(cur, "film_age", ["id_tspdt", "min_age"], source_id, target_id)

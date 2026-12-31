@@ -1,5 +1,5 @@
 import { error } from '@sveltejs/kit';
-import { compressing, compressor, libraryFile, refreshLibrary } from '$lib/server/library.js';
+import { askForCopy, compressing, libraryFile } from '$lib/server/library.js';
 import { resolveSource } from '$lib/server/media.js';
 import { libraryAction, requireFilm } from '$lib/server/request.js';
 
@@ -9,6 +9,5 @@ export const POST = ({ params }) => libraryAction(async () => {
   const film = requireFilm(params);
   if (!compressing()) throw error(409, 'This server doesn’t make compressed copies.');
   if (!resolveSource((await libraryFile(film))?.path)) throw error(409, 'The server can’t reach this film’s file.');
-  await refreshLibrary();
-  compressor().ask(film.id_tspdt, { force: true });
+  await askForCopy(film);
 });

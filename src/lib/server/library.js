@@ -54,6 +54,13 @@ export function compressor() {
   }));
 }
 
+/** Compress this film next, because someone asked. From now on it counts as one of ours, so a restart doesn't forget it. */
+export async function askForCopy(film) {
+  setRequested(film.id_tspdt);
+  await refreshLibrary();
+  compressor().ask(film.id_tspdt, { force: true });
+}
+
 const target = (film) => ({ id: film.id_tspdt, imdbId: film.imdb_id, tmdbId: isTv(film.title) ? null : film.tmdb_id, title: displayTitle(film.title), year: film.year });
 function configured() {
   const d = downloads();

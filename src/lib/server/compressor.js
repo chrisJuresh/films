@@ -24,7 +24,8 @@ export function restUntil(hours, now = new Date()) {
   if (!m) return 0;
   const from = m[1] * 60 + Number(m[2]), to = m[3] * 60 + Number(m[4]);
   const minutes = now.getHours() * 60 + now.getMinutes();
-  return from <= minutes && minutes < to ? (to - minutes) * 60_000 : 0;
+  const left = (to - minutes + 1440) % 1440, whole = (to - from + 1440) % 1440;      // it may go past midnight
+  return left && left <= whole ? left * 60_000 : 0;
 }
 
 /** store: see compressedStore() in db.js. resolve: Radarr's path -> ours, or null.
@@ -84,7 +85,7 @@ export function createCompressor({ store, resolve, dir, reserve = 50 * GB, compr
     const job = now = { id: film.id_tspdt, path: source, stage: 'testing', percent: null, abort };
     const name = `${film.id_tspdt}.mkv`, part = join(dir, `${name}.part`);
     const save = (row) => store.set(job.id, { source, source_size: sourceSize, file: null, size: null, note: null, tries: 0, ...row });
-    let size = 0;
+    let size = 0, held = null;
     const room = (bytes) => { size = bytes; checkRoom(bytes); };
     const guard = setInterval(() => { try { checkRoom(-reserve / 2); } catch (e) { abort.abort(e); } }, 30_000);
     guard.unref?.();
@@ -99,7 +100,7 @@ export function createCompressor({ store, resolve, dir, reserve = 50 * GB, compr
       needs.delete(job.id);
     } catch (e) {
       rmSync(part, { force: true });
-      const held = e instanceof Held ? e : abort.signal.reason instanceof Held ? abort.signal.reason : null;
+      held = e instanceof Held ? e : abort.signal.reason instanceof Held ? abort.signal.reason : null;
       if (held) {
         // Don't go through the long search again until it would fit. An abort means the guess was too low.
         if (size) needs.set(job.id, e === held ? size : size * 1.5);
@@ -110,7 +111,7 @@ export function createCompressor({ store, resolve, dir, reserve = 50 * GB, compr
       if (/no space left/i.test(e.message)) throw new Held('The server has run out of room for temporary files.');
       try { await test(); } catch (cause) { throw new Held(`Compressing isn’t working on this server: ${cause.message}`); }
       save({ state: 'failed', note: e.message, tries: (recordOf(job.id, film.file)?.tries || 0) + 1 });
-    } finally { clearInterval(guard); asked.delete(job.id); now = null; }
+    } finally { clearInterval(guard); if (!held) asked.delete(job.id); now = null; }      // what someone asked for still goes first later
   }
 
   let working = null;
