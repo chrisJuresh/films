@@ -48,8 +48,17 @@
   onMount(() => {
     const io = new IntersectionObserver(([e]) => { if (e.isIntersecting && more !== 'failed') loadMore(); }, { rootMargin: '900px' });
     io.observe(sentinel);
-    return () => io.disconnect();
+    const timer = setInterval(followCopies, 10_000);
+    return () => { io.disconnect(); clearInterval(timer); };
   });
+
+  // Films being compressed, or waiting for it, while the list is open.
+  async function followCopies() {
+    const ids = items.filter((f) => f.copy && f.copy.state !== 'done').map((f) => f.id_tspdt);
+    if (!ids.length || document.hidden) return;
+    const now = await api(`/api/library?ids=${ids}`).catch(() => null);
+    if (now) for (const f of items) if (ids.includes(f.id_tspdt)) f.copy = now[f.id_tspdt] ?? null;
+  }
 
   // Coming back from a film finds the list exactly as it was left.
   export const snapshot = {
