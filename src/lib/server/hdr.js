@@ -1,18 +1,17 @@
 // HDR shown as ordinary video looks grey. This is the colour change from one to the
 // other (BT.2020 PQ or HLG to BT.709), worked out in advance as a table: many times quicker
-// for ffmpeg than calculating each pixel. Like mpv, it leaves everything up to normal
-// brightness alone and only squeezes what is brighter, along the BT.2390 curve.
+// for ffmpeg than calculating each pixel. The curve was picked by eye on a screen without
+// HDR, against mpv's own conversion: it keeps detail in faces that mpv's flattens.
 import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const SIZE = 33;                                          // steps per colour
-const WHITE = 203, PEAK = 1000;                           // brightness of ordinary white, and of the film's highlights, in nits
+const WHITE = 203, PEAK = 1000, KNEE = 0.6, TOP = PEAK / WHITE;                           // brightness of ordinary white, and of the film's highlights, in nits
 const TO_709 = [[1.6605, -0.5876, -0.0728], [-0.1246, 1.1329, -0.0083], [-0.0182, -0.1006, 1.1187]];
 
 const M1 = 0.1593017578125, M2 = 78.84375, C1 = 0.8359375, C2 = 18.8515625, C3 = 18.6875;
 const nits = (pq) => { const p = pq ** (1 / M2); return 10000 * (Math.max(p - C1, 0) / (C2 - C3 * p)) ** (1 / M1); };
-const pq = (n) => { const y = (n / 10000) ** M1; return ((C1 + C2 * y) / (1 + C3 * y)) ** M2; };
 
 /** HLG, the broadcasters' HDR, as a 1000-nit screen shows it. */
 function hlgNits(rgb) {
@@ -21,18 +20,18 @@ function hlgNits(rgb) {
   return scene.map((v) => PEAK * y ** 0.2 * v);
 }
 
+/** Mobius: leaves the darker 60% alone and bends what is above it, so `TOP` comes out as 1. */
 function squeeze(n) {
-  const top = pq(WHITE) / pq(PEAK), knee = 1.5 * top - 0.5;
-  const x = Math.min(1, pq(n) / pq(PEAK));
-  if (x < knee) return n;
-  const t = (x - knee) / (1 - knee);
-  return nits(pq(PEAK) * ((2 * t ** 3 - 3 * t ** 2 + 1) * knee + (t ** 3 - 2 * t ** 2 + t) * (1 - knee) + (3 * t ** 2 - 2 * t ** 3) * top));
+  if (n <= KNEE) return n;
+  const a = (-KNEE * KNEE * (TOP - 1)) / (KNEE * KNEE - 2 * KNEE + TOP), b = (KNEE * KNEE - 2 * KNEE * TOP + TOP) / (TOP - 1);
+  return ((b * b + 2 * b * KNEE + KNEE * KNEE) / (b - a)) * ((n + a) / (n + b));
 }
 
 export function hdrToSdr(rgb, kind = 'PQ') {
-  const light = kind === 'HLG' ? hlgNits(rgb) : rgb.map(nits), brightest = Math.max(...light, 1e-6);
-  const scale = squeeze(brightest) / brightest / WHITE;   // all three alike, so colours keep their hue
-  return TO_709.map((row) => Math.min(1, Math.max(0, row.reduce((sum, k, i) => sum + k * light[i] * scale, 0))) ** (1 / 2.2));
+  const light = (kind === 'HLG' ? hlgNits(rgb) : rgb.map(nits)).map((n) => n / WHITE);
+  const plain = TO_709.map((row) => row.reduce((sum, k, i) => sum + k * light[i], 0));
+  const brightest = Math.max(...plain, 1e-6), scale = squeeze(brightest) / brightest;       // all three alike, so colours keep their hue
+  return plain.map((v) => Math.min(1, Math.max(0, v * scale)) ** (1 / 2.4));
 }
 
 const _tables = {};
