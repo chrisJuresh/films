@@ -29,6 +29,7 @@
     more:      '<g fill="currentColor" stroke="none"><circle cx="5.5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="18.5" cy="12" r="1.8"/></g>',
     info:      '<path d="M12 11v6"/><path d="M12 7h.01"/>',
     filter:    '<path d="M4 7h16M7 12h10M10 17h4"/>',
+    compress:  '<path d="M20.5 3.5 14 10"/><path d="M14 4.5V10h5.5"/><path d="M3.5 20.5 10 14"/><path d="M10 19.5V14H4.5"/>',
     clock:     '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
     trash:     '<path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l.8 12.5h9.4L17.5 7M10.2 11v5M13.8 11v5"/>',
     hdd:       '<rect x="3" y="7.5" width="18" height="9" rx="2"/><path d="M7 12h5.5"/><path d="M16.5 12h.01"/>',

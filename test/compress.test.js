@@ -310,6 +310,23 @@ test('a film someone is waiting for goes next', async () => {
   assert.deepEqual(order, ['/m/3.mkv', '/m/1.mkv', '/m/2.mkv']);
 });
 
+test('lists know which films are compressed, being compressed, or waiting', async () => {
+  let open; const gate = new Promise((ok) => { open = ok; });
+  const { c } = setup(async (src, out, { onProgress }) => {
+    if (src === '/m/4.mkv') return { keep: 'Already small.' };
+    if (src === '/m/2.mkv') { onProgress({ percent: 40 }); await gate; }
+    writeFileSync(out, 'copy'); return { size: 4 };
+  });
+  const all = [entry(1), entry(2), entry(3), entry(4), { ...entry(5), ours: false }], ids = [1, 2, 3, 4, 5, 6];
+  const done = c.setLibrary(all);
+  await new Promise((ok) => setTimeout(ok, 20));
+  assert.deepEqual(c.states(ids), { 1: { state: 'queued' }, 2: { state: 'working', percent: 40 }, 3: { state: 'done' } });
+  open();
+  await done;
+  c.setLibrary([]);                                                 // e.g. while it is being replaced
+  assert.deepEqual(c.states(ids), { 1: { state: 'done' }, 2: { state: 'done' }, 3: { state: 'done' } });
+});
+
 test('small films keep their original, and can be compressed anyway', async () => {
   const { c } = setup(async (src, out, { force }) => { if (!force) return { keep: 'Already small.' }; writeFileSync(out, 'copy'); return { size: 4 }; });
   await c.setLibrary([entry(1)]);
