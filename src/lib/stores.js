@@ -29,5 +29,3 @@ export const counts = writable({ watchlist: 0, seen: 0, rewatch: 0, unfinished: 
 /* The catalogue view someone was last looking at, for "back" links: { href, label }. */
 export const lastList = writable({ href: '/', label: 'All films' });
 
-/** This account watches and saves compressed copies instead of originals. Set by the root layout. */
-export const compressedOnly = writable(false);

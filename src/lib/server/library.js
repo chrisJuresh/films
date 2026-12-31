@@ -57,6 +57,8 @@ export function compressor() {
 
 /** Compress this film next, because someone asked. From now on it counts as one of ours, so a restart doesn't forget it. */
 export async function askForCopy(film) {
+  if (!compressing()) throw new DownloadError('This server doesn’t make compressed copies.', 409);
+  if (!resolveSource((await libraryFile(film))?.path)) throw new DownloadError('The server can’t reach this film’s file.', 409);
   setRequested(film.id_tspdt);
   await refreshLibrary();
   compressor().ask(film.id_tspdt, { force: true });

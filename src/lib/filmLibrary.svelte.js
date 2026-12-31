@@ -63,5 +63,6 @@ export class FilmLibrary {
       replacing ? 'Replacement cancelled. You still have the film.' : ['waiting', 'searching'].includes(state) ? 'No longer looking for this film.' : 'Download cancelled.');
   }
   choose(guid) { return this.#act(() => api(`${this.url}/releases`, { method: 'POST', body: { guid } })); }
-  makeCopy() { return this.#act(() => api(`${this.url}/copy`, { method: 'POST' }), 'This film will be compressed next.'); }
+  /** Get this version of the film from now on. The compressed one is made if there isn't one yet. */
+  useVersion(compressed) { return this.#act(() => api(`${this.url}/version`, { method: 'POST', body: { compressed } })); }
 }

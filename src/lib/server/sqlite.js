@@ -130,6 +130,13 @@ export function getDb() {
       cf_user    TEXT PRIMARY KEY,
       compressed INTEGER NOT NULL DEFAULT 0   -- watch and save compressed copies, not originals
     );
+    -- Films someone wants in another version than their default above.
+    CREATE TABLE IF NOT EXISTS user_film_version (
+      cf_user    TEXT NOT NULL,
+      id_tspdt   INTEGER NOT NULL REFERENCES films(id_tspdt) ON DELETE CASCADE,
+      compressed INTEGER NOT NULL,
+      PRIMARY KEY (cf_user, id_tspdt)
+    );
     CREATE INDEX IF NOT EXISTS film_download_state ON film_download(state);
     CREATE TABLE IF NOT EXISTS lb_unmatched (
       cf_user     TEXT NOT NULL,

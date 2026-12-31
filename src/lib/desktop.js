@@ -3,7 +3,7 @@
 // added in 0.2 are only offered when `modern` says they exist.
 import { writable, derived, get } from 'svelte/store';
 import { api } from './api.js';
-import { compressedOnly, confirmAction, toast } from './stores.js';
+import { confirmAction, toast } from './stores.js';
 import { displayTitle, folderName, inAppFolder, parentFolder, sameFolder, withFolder } from './util.js';
 
 const tauri = typeof window === 'undefined' ? null : window.__TAURI__;
@@ -82,11 +82,8 @@ let _auth;
 const auth = () => (_auth ??= api('/api/app-auth').catch(() => { _auth = undefined; return {}; }));
 // They aren't signed in as anyone, so the link says which file this person wants.
 async function sourceOf(id) {
-  let which = '';
-  if (get(compressedOnly)) {
-    const now = await api(`/api/library/${id}`).catch(() => null);
-    which = now?.copy?.state === 'done' || now?.state === 'unreachable' ? '?copy=1' : '?copy=soon';
-  }
+  const now = await api(`/api/library/${id}`).catch(() => null);
+  const which = !now?.compressed ? '' : now.copy?.state === 'done' || now.state === 'unreachable' ? '?copy=1' : '?copy=soon';
   return { url: new URL(`/api/source/${id}${which}`, location.origin).href, file: which === '?copy=1' ? 'copy' : 'original' };
 }
 /** How the file's size is spread over the film, so the app can tell how far ahead to get before

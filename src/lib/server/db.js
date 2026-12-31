@@ -347,10 +347,19 @@ export function downloadCounts() {
 }
 
 /* ------------------------------------------------- compressed copies ---- */
-/** Does this person want compressed copies instead of the originals? */
-export const wantsCompressed = (user) => !!getDb().prepare('SELECT compressed FROM user_settings WHERE cf_user=?').get(user)?.compressed;
+/** Does this person want compressed copies instead of the originals? With a film's `id`: of that film, if they chose for it. */
+export function wantsCompressed(user, id = null) {
+  const chosen = id != null && getDb().prepare('SELECT compressed FROM user_film_version WHERE cf_user=? AND id_tspdt=?').get(user, id);
+  return !!(chosen || getDb().prepare('SELECT compressed FROM user_settings WHERE cf_user=?').get(user))?.compressed;
+}
 export function setWantsCompressed(user, on) {
   getDb().prepare('INSERT INTO user_settings(cf_user, compressed) VALUES(?,?) ON CONFLICT(cf_user) DO UPDATE SET compressed=excluded.compressed').run(user, on ? 1 : 0);
+}
+
+/** What this person wants of one film. The same as their default isn't kept, so the film goes on following it. */
+export function setFilmVersion(user, id, compressed) {
+  if (compressed === wantsCompressed(user)) getDb().prepare('DELETE FROM user_film_version WHERE cf_user=? AND id_tspdt=?').run(user, id);
+  else getDb().prepare('INSERT OR REPLACE INTO user_film_version(cf_user, id_tspdt, compressed) VALUES(?,?,?)').run(user, id, compressed ? 1 : 0);
 }
 
 /** Someone here asked for this film, whoever added it to Radarr. */

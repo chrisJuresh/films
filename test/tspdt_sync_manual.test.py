@@ -25,6 +25,10 @@ class ManualReconciliationTest(unittest.TestCase):
                 cf_user TEXT NOT NULL, id_tspdt INTEGER NOT NULL REFERENCES films(id_tspdt) ON DELETE CASCADE,
                 status TEXT NOT NULL, updated_at TEXT, PRIMARY KEY(cf_user,id_tspdt)
               );
+              CREATE TABLE user_film_version (
+                cf_user TEXT NOT NULL, id_tspdt INTEGER NOT NULL REFERENCES films(id_tspdt) ON DELETE CASCADE,
+                compressed INTEGER NOT NULL, PRIMARY KEY(cf_user,id_tspdt)
+              );
               CREATE TABLE film_meta (
                 id_tspdt INTEGER PRIMARY KEY REFERENCES films(id_tspdt) ON DELETE CASCADE,
                 level TEXT, json TEXT NOT NULL, fetched_at TEXT
@@ -39,6 +43,7 @@ class ManualReconciliationTest(unittest.TestCase):
                 (99, -99, "tt1234567", "A Future Classic", "2026", "viewer@example.com"),
             )
             conn.execute("INSERT INTO user_status VALUES(?,?,?,?)", ("viewer@example.com", -99, "watchlist", "2026-01-02"))
+            conn.execute("INSERT INTO user_film_version VALUES(?,?,?)", ("viewer@example.com", -99, 1))
             conn.execute(
                 "INSERT INTO film_meta VALUES(?,?,?,?)",
                 (-99, "full", json.dumps({"id_tspdt": -99, "tmdb_id": 99, "poster_src": "https://image.tmdb.org/x.jpg", "poster": "/img/poster/-99"}), "2026-01-02"),
@@ -62,6 +67,7 @@ class ManualReconciliationTest(unittest.TestCase):
             self.assertIsNone(conn.execute("SELECT 1 FROM films WHERE id_tspdt=-99").fetchone())
             self.assertEqual(conn.execute("SELECT tmdb_id FROM films WHERE id_tspdt=501").fetchone()[0], 99)
             self.assertEqual(conn.execute("SELECT status FROM user_status WHERE id_tspdt=501").fetchone()[0], "watchlist")
+            self.assertEqual(conn.execute("SELECT compressed FROM user_film_version WHERE id_tspdt=501").fetchone()[0], 1)
             audit = conn.execute("SELECT merged_into,merged_at FROM manual_films WHERE tmdb_id=99").fetchone()
             self.assertEqual(audit, (501, "2026-07-18T20:00:00+00:00"))
             self.assertEqual(conn.execute("SELECT id_tspdt, at FROM film_releases").fetchall(), [(501, 5)])

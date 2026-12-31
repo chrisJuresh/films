@@ -51,7 +51,7 @@ const before = (t) => {
 };
 
 // Per-visitor tables the demo repopulates from scratch, one cookie at a time.
-const PRIVATE = ['user_status', 'lb_seen', 'lb_unmatched', 'playback', 'user_settings'];
+const PRIVATE = ['user_status', 'lb_seen', 'lb_unmatched', 'playback', 'user_settings', 'user_film_version'];
 // Radarr's library view — meaningless without the media stack behind it. The links
 // in film_releases can carry the Prowlarr API key as well.
 const HOME_ONLY = ['film_download', 'film_compressed', 'film_releases'];
