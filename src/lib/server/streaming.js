@@ -18,7 +18,7 @@ import { matroskaKeyframes } from './matroska.js';
 import { mp4Keyframes } from './mp4.js';
 import { fragmentReader } from './fragments.js';
 import { VAAPI_DEVICE } from './media.js';
-import { hdrTable } from './hdr.js';
+import { toSdr } from './hdr.js';
 
 const SEGMENT_SECONDS = 2;                                // or a little more. A skip has to wait for a whole one
 const MAX_GAP = 20;                                       // keyframes further apart than this make skipping slow
@@ -224,8 +224,7 @@ export function ffmpegArgs(film, quality, start, way) {
     const adapt = way === 'chip' && (film.hdr || film.dolbyOnly);
     if (way !== 'processor') input.push('-init_hw_device', `vaapi=gpu:${VAAPI_DEVICE}`, ...(adapt ? ['-init_hw_device', 'vulkan=vk@gpu'] : []), '-filter_hw_device', adapt ? 'vk' : 'gpu');
     if (way === 'chip' || way === 'chip-hdr-by-processor') input.push('-hwaccel', 'vaapi', '-hwaccel_device', 'gpu', '-hwaccel_output_format', 'vaapi');
-    const table = film.hdr && way !== 'chip' ? hdrTable(film.hdr).replace(/\\/g, '/').replace(/:/g, '\\\\:') : '';
-    const sdr = table && `scale=in_color_matrix=bt2020:in_range=tv,format=gbrp10,lut3d=file=${table}:interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709,`;
+    const sdr = film.hdr && way !== 'chip' ? `${toSdr(film.hdr)},` : '';
     // A steady rate from exactly here, repeating pictures where the film has none.
     const steady = `fps=${film.rate}:start_time=${start},`;
     const resized = `${film.interlaced ? 'bwdif=mode=send_frame:deint=interlaced,' : ''}scale=${size}`;

@@ -59,12 +59,15 @@ services:
       # Where the "browser copies" of older versions are. Each goes when the film's
       # compressed copy replaces it.
       - ENCODE_DIR=/data/encoded
-      # Compressed copies of the whole library (src/lib/server/compress.js), so this
+      # Compressed copies of the films added here (src/lib/server/compress.js), so this
       # belongs on the big disk. It stops while less than COMPRESSED_RESERVE_GB is
       # free there. COMPRESS=0 turns compressing off.
       - COMPRESSED_DIR=/compressed
       - COMPRESSED_RESERVE_GB=${COMPRESSED_RESERVE_GB:-50}
       - COMPRESS=${COMPRESS:-1}
+      # No film is started while the server does its nightly jobs.
+      - COMPRESS_REST=${COMPRESS_REST:-02:50-04:30}
+      - TZ=${TZ:-Europe/London}
       - MEDIA_ROOTS=${FILMS_MEDIA_ROOTS:-/mnt/bay6/media}
       - RADARR_MEDIA_PREFIX=${FILMS_RADARR_MEDIA_PREFIX:-/data/media}
     devices:

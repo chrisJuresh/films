@@ -32,7 +32,7 @@ It runs on my home server at **films.chrisj.uk**, behind a Cloudflare Tunnel wit
 **Playback**
 
 - **In the browser**: plays the file directly when the browser can open it. Anything else is streamed as HLS, and you can skip anywhere: the picture is sent untouched if the browser can show it (H.264, HEVC, AV1) with only the sound converted, and otherwise converted on the Intel iGPU (VAAPI). It picks one quality before starting (the original, 1440p, 1080p or 720p, or choose your own in the player), waits until the rest will play through at your connection's speed, and never changes it on the way.
-- **Compressed copies**: every film gets one by itself, as small as it can be while looking and sounding the same (AV1 with its quality checked against the original by VMAF, Opus, all subtitles). A switch in the sidebar decides, per account, whether you watch and save those or the originals.
+- **Compressed copies**: every film added here gets one by itself, as small as it can be while looking and sounding the same (AV1 with its quality checked against the original by VMAF, HDR as ordinary video, Opus in the film's language and English, English subtitles). A switch in the sidebar decides, per account, whether you watch and save those or the originals.
 - **In mpv** via the desktop app: streams the file as it is, authenticates through Cloudflare Access automatically, resumes where you left off, and reports the position back so your watched-% stays in sync.
 - **Offline**: "Save to PC" downloads the film to any folder (and moves it between folders and drives later) with resume-after-disconnect (HTTP Range), retry, and app-wide progress.
 - Playback position is stored per user across all three modes.
@@ -108,7 +108,7 @@ That's a working catalogue with typographic posters. Everything else is opt-in v
 | `QBITTORRENT_URL`, `QBITTORRENT_USER`, `QBITTORRENT_PASS` | Last-resort downloads Radarr won't accept |
 | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | Desktop-app auth (mpv/downloader) through Cloudflare Access |
 | `VAAPI_DEVICE`, `MEDIA_ROOTS`, `RADARR_MEDIA_PREFIX` | iGPU transcoding + media-path mapping |
-| `COMPRESSED_DIR`, `COMPRESSED_RESERVE_GB`, `COMPRESS_FFMPEG`, `COMPRESS=0` | Compressed copies: where they go (none are made until this is set), how much disk to leave free, an ffmpeg with libvmaf, or none at all |
+| `COMPRESSED_DIR`, `COMPRESSED_RESERVE_GB`, `COMPRESS_FFMPEG`, `COMPRESS_REST`, `COMPRESS=0` | Compressed copies: where they go (none are made until this is set), how much disk to leave free, an ffmpeg with libvmaf, hours in which no film is started (`02:50-04:30`), or none at all |
 
 Playback features additionally need `ffmpeg`/`ffprobe` on the server (the production image ships them with the Intel VAAPI driver).
 

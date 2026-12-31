@@ -104,15 +104,16 @@ film stays monitored and downloads when something turns up.
 
 ## Compressed copies
 
-The server makes a compressed copy of every film in the library, one at a time,
-newest first, and of each new download when it arrives. The originals are only
-read. Everyone chooses for themselves, with the switch in the sidebar, whether
+The server makes a compressed copy of every film that was added here, one at a
+time, newest first, and of each new download when it arrives. Films that something
+else added to the same Radarr are told apart by their quality profile, and are only
+done when someone asks on the film's page. The originals are only read. Everyone chooses for themselves, with the switch in the sidebar, whether
 they watch and save originals or compressed copies.
 
 The copies are meant to be indistinguishable on a Dell S3220DGF and a hi-fi:
-10-bit AV1 at no more than 2560x1440, HDR kept, Opus sound with every channel
-(height speakers mixed into the front),
-and all subtitles. Each film's quality is found by compressing clips from it and
+10-bit AV1 at no more than 2560x1440, HDR turned into ordinary video, and Opus
+sound with every channel (height speakers mixed into the front). They have the main
+soundtrack in the film's own language and in English, and English subtitles. Each film's quality is found by compressing clips from it and
 comparing them with the original (VMAF). A film that wouldn't get at least a
 fifth smaller keeps its original. How it works, and the numbers to change, are at
 the top of [`compress.js`](../src/lib/server/compress.js).
@@ -125,6 +126,9 @@ or Docker makes it as root and the app can't write to it:
 sudo mkdir -p /mnt/bay6/compressed && sudo chown 1001:1001 /mnt/bay6/compressed
 cd ~/films/deploy && docker compose up -d films
 ```
+
+No film is started between 02:50 and 04:30 (`COMPRESS_REST`), for the server's
+nightly jobs.
 
 Set `FILMS_COMPRESSED` in `deploy/.env` to keep them somewhere else, and
 `COMPRESS=0` to stop making them. Deleting a film in Radarr leaves its copy.

@@ -193,7 +193,7 @@ export function createDownloads({ radarr, prowlarr = null, qb = null, fetchImpl 
     return movie.monitored ? { state: 'waiting', message: note } : { state: 'none', message: note };
   }
 
-  /** Every film Radarr knows: [{ imdbId, tmdbId, state, progress, message, added, file }].
+  /** Every film Radarr knows: [{ imdbId, tmdbId, state, progress, message, added, ours, language, file }].
    *  A downloaded film with progress is having its file replaced. */
   let lastQueue = null;
   async function library() {
@@ -213,7 +213,7 @@ export function createDownloads({ radarr, prowlarr = null, qb = null, fetchImpl 
       const message = a?.message || (state === 'wanted' && notes.get(m.id)) || null;
       const progress = !a || state === 'error' ? null : a.state === 'importing' ? 100 : m.hasFile ? a.progress ?? 0 : a.progress;
       const file = m.hasFile && m.movieFile?.path ? { path: m.movieFile.path, size: sizeOf(m), added: m.movieFile.dateAdded || null } : null;
-      return state ? [{ imdbId: m.imdbId || null, tmdbId: m.tmdbId || null, state, progress, message, added: m.added || null, file }] : [];
+      return state ? [{ imdbId: m.imdbId || null, tmdbId: m.tmdbId || null, state, progress, message, added: m.added || null, ours: m.ours, language: m.language, file }] : [];
     });
   }
 

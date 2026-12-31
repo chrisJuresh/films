@@ -36,8 +36,14 @@ export function hdrToSdr(rgb, kind = 'PQ') {
 }
 
 const _tables = {};
+/** ffmpeg filters that turn HDR into ordinary video. */
+export function toSdr(kind, format = 'gbrp10') {
+  const table = hdrTable(kind).replace(/\\/g, '/').replace(/:/g, '\\\\:');
+  return `scale=in_color_matrix=bt2020:in_range=tv,format=${format},lut3d=file=${table}:interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709`;
+}
+
 /** The table as a file ffmpeg's lut3d can read. */
-export function hdrTable(kind) {
+function hdrTable(kind) {
   if (_tables[kind]) return _tables[kind];
   const lines = [`LUT_3D_SIZE ${SIZE}`], at = (i) => i / (SIZE - 1);
   for (let b = 0; b < SIZE; b++) for (let g = 0; g < SIZE; g++) for (let r = 0; r < SIZE; r++) {

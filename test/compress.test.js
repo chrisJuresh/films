@@ -5,9 +5,9 @@ import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { asSeen, encodeArgs, findQuality, lost, makeWay, opusRate, opusSpeakers, pictureFilter, probe, reasonToKeep, run, selfTest, Stopped } from '../src/lib/server/compress.js';
+import { chooseTracks, encodeArgs, findQuality, headingOver, lost, makeWay, opusRate, opusSpeakers, pictureFilter, probe, reasonToKeep, run, selfTest, Stopped } from '../src/lib/server/compress.js';
 import { chooseFile, fileResponse } from '../src/lib/server/media.js';
-import { createCompressor } from '../src/lib/server/compressor.js';
+import { createCompressor, restUntil } from '../src/lib/server/compressor.js';
 
 const dbPath = join(mkdtempSync(join(tmpdir(), 'films-compress-test-')), 'c.db');
 const seed = new DatabaseSync(dbPath);
@@ -43,21 +43,28 @@ test('quality lost is measured against what the original scores itself', () => {
 
 const film = (limit, sizeAt) => { const tried = []; return { tried, attempt: async (crf) => { tried.push(crf); return { crf, loss: crf <= limit ? { mean: 1, worst: 2 } : { mean: 9, worst: 9 }, size: sizeAt(crf) }; } }; };
 test('finds the smallest setting that looks the same', async () => {
-  for (const limit of [12, 13, 17, 19, 22, 26, 40]) {
+  for (const limit of [20, 21, 22, 23, 24, 25, 26, 40]) {
     const f = film(limit, (crf) => 40 - crf);
     assert.equal((await findQuality(f.attempt, 1000)).crf, Math.min(limit, 26));
-    assert.ok(f.tried.length <= 5, `${f.tried}`);
+    assert.ok(f.tried.length <= 3, `${f.tried}`);
   }
 });
-test('uses the best setting when nothing scores well enough, and there is still a saving', async () => {
-  assert.equal((await findQuality(film(0, () => 10).attempt, 1000)).crf, 8);
+test('film grain never scores well enough, and isn’t given ever more room for it', async () => {
+  assert.equal((await findQuality(film(0, () => 10).attempt, 1000)).crf, 20);
 });
 test('leaves films alone that are already small, unless told to', async () => {
-  const f = film(15, () => 900);
+  const f = film(21, () => 900);
   assert.equal(await findQuality(f.attempt, 1000), null);
   assert.equal(f.tried.length, 1);                                  // no time wasted
   assert.equal(await findQuality(film(26, () => 900).attempt, 1000), null);
-  assert.equal((await findQuality(film(15, () => 900).attempt, 1000, { force: true })).crf, 15);
+  assert.equal((await findQuality(film(21, () => 900).attempt, 1000, { force: true })).crf, 21);
+});
+test('a copy that is getting too big is noticed early, but not because of a busy first scene', () => {
+  assert.equal(headingOver(30, 0.03, 1000), false);
+  assert.equal(headingOver(160, 0.1, 1000), true);                 // 1.6 times the original's size
+  assert.equal(headingOver(100, 0.1, 1000), false);
+  assert.equal(headingOver(300, 0.3, 1000), true);                  // as big as the original
+  assert.equal(headingOver(600, 0.8, 1000), false);                 // what it was allowed
 });
 test('some pictures cannot be converted faithfully', () => {
   const v = { codec_type: 'video', width: 1920, height: 1080, field_order: 'progressive' };
@@ -71,7 +78,7 @@ test('some pictures cannot be converted faithfully', () => {
   assert.equal(pictureFilter(v), 'format=yuv420p10le');             // never scaled up
   assert.match(pictureFilter({ ...v, width: 3840, height: 1600 }), /w=2560:h=1440/);
 });
-test('keeps every soundtrack and subtitle', () => {
+test('every kind of soundtrack and subtitle is dealt with', () => {
   const streams = [
     { index: 0, codec_type: 'video', codec_name: 'hevc', width: 1920, height: 1080 },
     { index: 1, codec_type: 'audio', codec_name: 'truehd', channels: 8 },
@@ -91,13 +98,38 @@ test('keeps every soundtrack and subtitle', () => {
   assert.equal(opusRate({ codec_name: 'flac', channels: 1 }), 160);
 });
 
+test('a copy gets the main soundtrack in the film’s language and in English, and English subtitles', () => {
+  let index = 0;
+  const track = (codec_type) => (language, title = '', disposition = {}) => ({ index: index++, codec_type, channels: 2, disposition, tags: { language, title } });
+  const a = track('audio'), s = track('subtitle'), on = { default: 1 };
+  const kept = (language, ...streams) => chooseTracks([{ codec_type: 'video' }, ...streams], language).slice(1).map((x) => `${x.codec_type[0]}:${x.tags.language}${x.tags.title && ` ${x.tags.title}`}`);
+  assert.deepEqual(kept('Japanese', a('jpn', '2.0'), a('jpn', '5.1', on), a('eng', '5.1'), a('eng', 'other'), a('jpn', 'Commentary by the director'), a('ger'), s('eng', 'Signs'), s('jpn'), s('fre'), s('eng', 'Commentary')),
+    ['a:jpn 5.1', 'a:eng 5.1', 's:eng Signs']);
+  assert.deepEqual(kept('English', a('ita', '', on), a('eng'), a('eng', 'Isolated score'), s('ita', 'Forced', on), s('eng')), ['a:eng', 's:eng']);   // the dub was the one switched on
+  assert.deepEqual(kept('Russian', a('rus'), a('eng', '', { comment: 1 })), ['a:rus']);
+  assert.deepEqual(kept('Norwegian', a('nob'), a('swe')), ['a:nob']);
+  assert.deepEqual(kept('French', a('fra'), a('fre')), ['a:fra']);  // the same language, written two ways
+  assert.deepEqual(kept('Chinese', a('chi')), ['a:chi']);
+  assert.deepEqual(kept('Polish', a(undefined), s(undefined)), ['a:undefined', 's:undefined']);
+  assert.deepEqual(kept('Polish', a('ger'), a('rus', '', on)), ['a:rus']);          // never without sound
+  assert.deepEqual(kept('Polish', a('pol', 'Commentary')), ['a:pol Commentary']);
+  assert.equal(kept(null, a('ita'), a('eng'), s('ger')).length, 3); // can't tell, so leave nothing out
+});
 
-test('HDR is judged as an ordinary screen shows it', async (t) => {
-  assert.equal(asSeen({ color_transfer: 'bt709' }), '');
-  assert.equal(asSeen({}), '');
-  assert.match(asSeen({ color_transfer: 'smpte2084' }), /tin=smpte2084.*tonemap/);
-  assert.match(asSeen({ color_transfer: 'arib-std-b67' }), /tin=arib-std-b67.*tonemap/);
+test('HDR becomes ordinary video', async (t) => {
+  const v = { width: 1920, height: 1080 };
+  assert.match(pictureFilter({ ...v, color_transfer: 'smpte2084' }), /films-hdr-PQ.*bt709.*yuv420p10le$/);
+  assert.match(pictureFilter({ ...v, color_transfer: 'arib-std-b67' }), /films-hdr-HLG/);
+  assert.equal(pictureFilter({ ...v, color_transfer: 'bt709' }), 'format=yuv420p10le');
   try { await selfTest(); } catch (e) { if (e.code === 'ENOENT') return t.skip('needs ffmpeg'); throw e; }   // runs it for real
+  const dir = mkdtempSync(join(tmpdir(), 'films-compress-hdr-'));
+  const src = join(dir, 'in.mkv'), out = join(dir, 'out.mkv');
+  await run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=24:duration=1', '-vf', 'setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,format=yuv420p10le',
+    '-c:v', 'libx265', '-x265-params', 'log-level=error:hdr10=1:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400', src]);
+  await run('ffmpeg', encodeArgs(await probe(src), src, out, 30));
+  const made = (await probe(out)).streams[0];
+  assert.deepEqual([made.color_transfer, made.color_primaries, made.color_space], ['bt709', 'bt709', 'bt709']);
+  assert.deepEqual((made.side_data_list || []).map((d) => d.side_data_type), []);      // or screens would still take it for HDR
 });
 
 test('makes way for someone watching, and carries on afterwards', async (t) => {
@@ -153,6 +185,10 @@ test('languages, titles, fonts and which tracks are on come along', async (t) =>
   const font = (info) => info.streams[5].tags.filename;               // ffmpeg on Windows names it by its full path
   assert.match(font(made), /f\.ttf$/);
   assert.equal(font(made), font(await probe(src)));
+  const french = await probe(src);                                  // the soundtrack that was switched on isn't in this copy
+  french.streams = chooseTracks(french.streams, 'French');
+  await run('ffmpeg', encodeArgs(french, src, out, 30));
+  assert.deepEqual(on(await probe(out)).slice(1, 4), ['default', '', '']);
 });
 
 test('a download that comes back for more never gets the rest of another file', async () => {
@@ -185,6 +221,39 @@ test('works through the library newest first, once', async () => {
   await c.setLibrary([entry(1), entry(3), entry(2)]);
   assert.equal(order.length, 3);
   assert.deepEqual({ ...c.overview(), failed: 0 }, { now: null, left: 0, paused: null, failed: 0, done: 3, before: 3000, after: 12 });
+});
+
+test('films Radarr got from elsewhere are only done when someone asks', async () => {
+  const languages = [];
+  const { c, order } = setup(async (src, out, { language }) => { languages.push(language); writeFileSync(out, 'copy'); return { size: 4 }; });
+  const theirs = { ...entry(2), ours: false, language: 'Japanese' };
+  await c.setLibrary([{ ...entry(1), ours: true, language: 'Polish' }, theirs]);
+  assert.deepEqual([order, languages], [['/m/1.mkv'], ['Polish']]);
+  assert.equal(c.overview().left, 0);
+  assert.equal(c.status(2, theirs.file).state, 'elsewhere');
+  await c.ask(2);                                                   // watching it isn't asking
+  assert.equal(order.length, 1);
+  await c.ask(2, { force: true });
+  assert.deepEqual(languages, ['Polish', 'Japanese']);
+  assert.equal(c.status(2, theirs.file).state, 'done');             // and a copy there already is stays in use
+  assert.ok(c.copyOf(2, theirs.file));
+});
+
+test('nothing is started during the nightly jobs', async () => {
+  const at = (time) => new Date(`2026-01-01T${time}:00`);
+  assert.equal(restUntil('02:50-04:30', at('02:49')), 0);
+  assert.equal(restUntil('02:50-04:30', at('02:50')), 100 * 60_000);
+  assert.equal(restUntil('02:50-04:30', at('04:30')), 0);
+  assert.equal(restUntil(undefined, at('03:00')), 0);
+  let left = 20;
+  const { c, order } = setup(null, { rest: () => left });
+  await c.setLibrary([entry(1)]);
+  assert.deepEqual(order, []);
+  assert.match(c.overview().paused, /nightly/);
+  left = 0;
+  await c.setLibrary([entry(1)]);
+  assert.deepEqual(order, ['/m/1.mkv']);
+  assert.equal(c.overview().paused, null);
 });
 
 test('a replaced film is compressed again, and its old copy is never used for it', async () => {

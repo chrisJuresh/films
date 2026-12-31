@@ -57,8 +57,8 @@
   }
   let extras = $derived([
     now.state === 'ready' && { label: 'Get a different release…', hint: 'Replaces the one in your library', icon: 'search', act: onchoose },
-    now.state === 'ready' && watch.original && ['failed', 'queued', 'kept'].includes(copy.state) && !copy.next &&
-      { label: copy.state === 'failed' ? 'Try compressing it again' : copy.state === 'kept' ? 'Compress it anyway' : 'Compress it next', hint: copy.state === 'kept' ? 'It won’t save much space' : 'Ahead of the other films', icon: 'video', act: () => library.makeCopy() },
+    now.state === 'ready' && watch.original && ['failed', 'queued', 'kept', 'elsewhere'].includes(copy.state) && !copy.next &&
+      { label: copy.state === 'failed' ? 'Try compressing it again' : copy.state === 'kept' ? 'Compress it anyway' : copy.state === 'elsewhere' ? 'Make a compressed copy' : 'Compress it next', hint: copy.state === 'kept' ? 'It won’t save much space' : copy.state === 'elsewhere' ? 'This film wasn’t added here, so it isn’t done by itself' : 'Ahead of the other films', icon: 'video', act: () => library.makeCopy() },
     ...(torrents || []).flatMap((t) => [
       { label: 'Torrent file', hint: t.name, icon: 'download', href: `${library.url}/torrents?hash=${t.hash}`, download: true },
       { label: 'Magnet link', hint: t.name, icon: 'magnet', href: t.magnet }
@@ -161,6 +161,8 @@
       <p class="note"><Icon name="clock" size={14} /> <span>{copy.note ? `Compressing is on hold: ${copy.note}` : copy.next ? 'Next to be compressed.' : 'Waiting to be compressed.'}{waiting}</span></p>
     {:else if copy.state === 'kept' && $compressedOnly}
       <p class="note"><span>You get the original. {copy.note}</span></p>
+    {:else if copy.state === 'elsewhere' && $compressedOnly}
+      <p class="note"><span>You get the original. Only films added here are compressed by themselves.</span></p>
     {:else if copy.state === 'failed' && $compressedOnly}
       <p class="note warn"><Icon name="alert" size={14} /> <span>This film couldn’t be compressed, so you get the original.</span></p>
     {/if}

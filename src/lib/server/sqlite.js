@@ -114,6 +114,11 @@ export function getDb() {
       tries       INTEGER NOT NULL DEFAULT 0,
       at          INTEGER NOT NULL       -- ms
     );
+    -- Films someone here asked for that Radarr already had from elsewhere. (It shows by
+    -- itself which ones this app added: see "ours" in radarrClient.js.)
+    CREATE TABLE IF NOT EXISTS film_requested (
+      id_tspdt INTEGER PRIMARY KEY
+    );
     CREATE TABLE IF NOT EXISTS user_settings (
       cf_user    TEXT PRIMARY KEY,
       compressed INTEGER NOT NULL DEFAULT 0   -- watch and save compressed copies, not originals

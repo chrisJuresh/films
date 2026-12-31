@@ -51,14 +51,16 @@ export function createRadarr(settings, fetchImpl = globalThis.fetch) {
   function movies(maxAge = 45_000) {
     if (known && known.changes === changes && Date.now() - known.at < maxAge) return known.movies;
     const mine = known = { at: Date.now(), changes, movies: list('movie').then((all) => all.map(
-      ({ id, imdbId, tmdbId, hasFile, monitored, added, sizeOnDisk, movieFile: f }) => ({ id, imdbId, tmdbId, hasFile, monitored, added,
-        sizeOnDisk, movieFile: f && { path: f.path, size: f.size, dateAdded: f.dateAdded } }))) };
+      ({ id, imdbId, tmdbId, hasFile, monitored, added, sizeOnDisk, qualityProfileId, originalLanguage, movieFile: f }) => ({ id, imdbId, tmdbId, hasFile, monitored, added,
+        sizeOnDisk, ours: qualityProfileId === settings.qualityProfileId, language: originalLanguage?.name || null, movieFile: f && { path: f.path, size: f.size, dateAdded: f.dateAdded } }))) };
     mine.movies.catch(() => { if (known === mine) known = null; });
     return mine.movies;
   }
 
   return {
-    /** Every film in the library: [{ id, imdbId, tmdbId, hasFile, monitored, added, sizeOnDisk, movieFile }]. */
+    /** Every film in the library: [{ id, imdbId, tmdbId, hasFile, monitored, added, sizeOnDisk, ours, language, movieFile }].
+     *  `ours`: it has the quality profile this app gives films, so it wasn't added to a shared Radarr by something else.
+     *  `language`: the one it was made in, in English ("Japanese"). */
     movies,
 
     /** The library entry for a film, or null. */

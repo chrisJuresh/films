@@ -5,11 +5,11 @@ import { createRadarr } from './radarrClient.js';
 import { createProwlarr } from './prowlarrClient.js';
 import { createQb } from './qbittorrentClient.js';
 import { createDownloads, DownloadError } from './downloads.js';
-import { createCompressor } from './compressor.js';
+import { createCompressor, restUntil } from './compressor.js';
 import { makeWay } from './compress.js';
 import { onConverting } from './streaming.js';
 import { COMPRESSED_DIR, dropOldCopy, resolveSource } from './media.js';
-import { compressedStore, getFilmBasic, isTv, syncFilmDownloads } from './db.js';
+import { compressedStore, getFilmBasic, isTv, requestedFilms, setRequested, syncFilmDownloads } from './db.js';
 
 const baseUrl = (raw) => {
   try {
@@ -49,7 +49,7 @@ let _compressor;
 export function compressor() {
   if (!_compressor) onConverting(makeWay);           // it freezes while someone waits for a converted film
   return (_compressor ??= createCompressor({
-    store: compressedStore(), resolve: resolveSource, dir: COMPRESSED_DIR, onDone: dropOldCopy,
+    store: compressedStore(), resolve: resolveSource, dir: COMPRESSED_DIR, onDone: dropOldCopy, rest: () => restUntil(env.COMPRESS_REST),
     reserve: (Number(env.COMPRESSED_RESERVE_GB) || 50) * 1e9
   }));
 }
@@ -67,6 +67,7 @@ export async function filmStatus(film) {
 }
 export function startDownload(film) {
   configured();
+  setRequested(film.id_tspdt);
   _looked.set(film.id_tspdt, Date.now());
   configured().start(target(film))?.then(() => refreshLibrary(0));
 }
@@ -93,6 +94,7 @@ export const searchingFilms = () => downloads()?.searching() ?? [];
 export const findReleases = (film) => configured().releases(target(film));
 export async function chooseRelease(film, guid) {
   await configured().choose(target(film), guid);
+  setRequested(film.id_tspdt);
   await refreshLibrary(0);
 }
 export const filmTorrents = (film) => configured().torrents(target(film));
@@ -125,7 +127,11 @@ export function refreshLibrary(maxAgeMs = 45_000) {
   _refreshing ??= downloads().library()
     .then((films) => {
       const matched = syncFilmDownloads(films);
-      if (compressing()) compressor().setLibrary(matched.filter((f) => f.state === 'downloaded' && f.progress == null));   // not ones being replaced
+      if (compressing()) {
+        const asked = requestedFilms();
+        compressor().setLibrary(matched.filter((f) => f.state === 'downloaded' && f.progress == null)      // not ones being replaced
+          .map((f) => ({ ...f, ours: f.ours || asked.has(f.id_tspdt) })));
+      }
       _waiting = matched.filter((f) => f.state === 'wanted').sort((a, b) => String(b.added).localeCompare(String(a.added)));
       _refreshed = Date.now();
     })

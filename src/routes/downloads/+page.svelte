@@ -143,7 +143,7 @@
       <p class="hint">
         {#if packing.paused}<span class="held"><Icon name="alert" size={14} /> On hold: {packing.paused}</span>
         {:else if packing.left}{packing.left.toLocaleString()} more {packing.left === 1 ? 'film' : 'films'} to go. It carries on by itself, newest first, and each takes a few hours.
-        {:else if !packing.now}Every film has been looked at. New downloads are compressed when they arrive.
+        {:else if !packing.now}Every film added here has been looked at. New downloads are compressed when they arrive.
         {:else}This is the last one. New downloads are compressed when they arrive.{/if}
       </p>
       <ul>

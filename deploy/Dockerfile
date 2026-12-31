@@ -31,6 +31,16 @@ RUN apk add --no-cache xz \
  && xz -dc /tmp/ffmpeg.tar.xz | tar -x -C /tmp ffmpeg-n8.1.3-1018-g945159fc5b-linux64-gpl-8.1/bin/ffmpeg \
  && mv /tmp/ffmpeg-*/bin/ffmpeg /usr/local/bin/ffmpeg-vmaf
 
+# That ffmpeg can only read films on the Intel chip with a newer libva than Debian's, so it gets
+# its own, away from the one playback uses.
+FROM node:22-bookworm-slim AS libva
+ADD --checksum=sha256:e3da2250654c8d52b3f59f8cb3f3d8e7fb1a2ee64378dbc400fbc5663de7edb8 \
+  https://github.com/intel/libva/releases/download/2.22.0/libva-2.22.0.tar.bz2 /tmp/libva.tar.bz2
+RUN apt-get update && apt-get install -y --no-install-recommends bzip2 gcc libc6-dev libdrm-dev meson pkg-config \
+ && tar -xjf /tmp/libva.tar.bz2 -C /tmp && cd /tmp/libva-2.22.0 \
+ && meson setup build --buildtype=release -Ddriverdir=/usr/lib/x86_64-linux-gnu/dri -Dwith_x11=no -Dwith_glx=no -Dwith_wayland=no \
+ && ninja -C build && mkdir /opt/libva && cp -L build/va/libva.so.2 build/va/libva-drm.so.2 /opt/libva/
+
 FROM node:22-bookworm-slim
 WORKDIR /app
 # ffmpeg + Intel VAAPI driver (iHD) for iGPU transcoding. non-free has the
@@ -46,7 +56,9 @@ ENV LIBVA_DRIVER_NAME=iHD
 # adapter-node reads these at runtime. HOST/PORT bind inside the container;
 # ORIGIN tells SvelteKit its public URL (correct redirects + CSRF origin check).
 ENV HOST=0.0.0.0 PORT=3000 ORIGIN=https://films.chrisj.uk
-COPY --from=ffmpeg /usr/local/bin/ffmpeg-vmaf /usr/local/bin/ffmpeg-vmaf
+COPY --from=ffmpeg /usr/local/bin/ffmpeg-vmaf /opt/ffmpeg-vmaf
+COPY --from=libva /opt/libva /opt/libva
+RUN printf '#!/bin/sh\nLD_LIBRARY_PATH=/opt/libva exec /opt/ffmpeg-vmaf "$@"\n' > /usr/local/bin/ffmpeg-vmaf && chmod +x /usr/local/bin/ffmpeg-vmaf
 ENV COMPRESS_FFMPEG=/usr/local/bin/ffmpeg-vmaf
 COPY --from=build /app/build ./build
 EXPOSE 3000

@@ -353,6 +353,10 @@ export function setWantsCompressed(user, on) {
   getDb().prepare('INSERT INTO user_settings(cf_user, compressed) VALUES(?,?) ON CONFLICT(cf_user) DO UPDATE SET compressed=excluded.compressed').run(user, on ? 1 : 0);
 }
 
+/** Someone here asked for this film, whoever added it to Radarr. */
+export const setRequested = (id) => { getDb().prepare('INSERT OR IGNORE INTO film_requested(id_tspdt) VALUES(?)').run(id); };
+export const requestedFilms = () => new Set(getDb().prepare('SELECT id_tspdt FROM film_requested').all().map((r) => r.id_tspdt));
+
 /** Where compressor.js keeps its records. */
 export const compressedStore = () => ({
   get: (id) => getDb().prepare('SELECT * FROM film_compressed WHERE id_tspdt=?').get(id) || null,
