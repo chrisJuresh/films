@@ -1,19 +1,39 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import Icon from '../Icon.svelte';
   import { api } from '$lib/api.js';
   import { panel } from '$lib/panel.js';
-  import { fileSize, qualityName } from '$lib/util.js';
+  import { ago, fileSize, qualityName } from '$lib/util.js';
 
-  let { library, onclose } = $props();
-  let releases = $state(null), failed = $state(null), sort = $state('best'), taking = $state(null);
+  let { library, onclose, quiet = false } = $props();
+  let at = $state(null), releases = $state.raw(null), searching = $state(true), failed = $state(null);
+  let sort = $state('best'), taking = $state(null), now = $state(Date.now());
+  const url = `${library.url}/releases`;
+  const RADARR_FORGETS = 30 * 60_000, OLD = 24 * 3600_000;
 
-  async function search() {
-    releases = failed = null;
-    try { releases = (await api(`${library.url}/releases`)).releases; }
-    catch (e) { failed = e.message; }
+  // The server does the searching and keeps what it finds, so closing the page loses nothing.
+  let timer, closed = false;
+  async function load() {
+    clearTimeout(timer);
+    try {
+      const known = await api(url);
+      now = Date.now();
+      ({ at, searching, error: failed } = known);
+      releases = at ? known.releases : null;
+    } catch (e) { failed = e.message; searching = false; }
+    if (searching && !closed) timer = setTimeout(load, 2000);
   }
-  onMount(search);
+  async function search() {
+    searching = true; failed = null;
+    try { await api(url, { method: 'PUT' }); } catch (e) { failed = e.message; searching = false; return; }
+    await load();
+  }
+  onMount(async () => {
+    await load();
+    if (!at && !searching && !closed) await search();
+  });
+  onMount(() => { const clock = setInterval(() => (now = Date.now()), 30_000); return () => clearInterval(clock); });
+  onDestroy(() => { closed = true; clearTimeout(timer); });
 
   // The server already lists the best first.
   const by = { best: null, seeders: (a, b) => (b.seeders || 0) - (a.seeders || 0), size: (a, b) => (b.size || 0) - (a.size || 0) };
@@ -27,6 +47,7 @@
     await library.choose(r.guid);
     taking = null;
     if (['downloading', 'importing'].includes(library.now.state) || library.now.replacing) onclose();
+    else load();                                     // it may have found the list out of date
   }
 </script>
 
@@ -50,7 +71,7 @@
   </li>
 {/snippet}
 
-<section class="block" use:panel={{ onclose }} aria-label="Choose a release" aria-busy={!releases && !failed}>
+<section class="block" use:panel={{ onclose, quiet }} aria-label="Choose a release" aria-busy={searching}>
   <header>
     <h2>Choose a release</h2>
     {#if good.length + rest.length > 1}
@@ -63,15 +84,20 @@
     <button class="icon-btn" onclick={onclose} aria-label="Close releases" title="Close (Esc)"><Icon name="x" size={15} /></button>
   </header>
 
-  {#if failed}
-    <p class="msg"><Icon name="alert" size={15} /> {failed} <button class="btn small" onclick={search}>Try again</button></p>
-  {:else if !releases}
-    <p class="msg"><Icon name="sync" size={15} spin /> Looking through your indexers. This can take up to a minute.</p>
-  {:else if !releases.length}
-    <p class="msg">Nobody is sharing this film right now. <button class="btn small" onclick={search}>Search again</button></p>
-  {:else}
+  <div class="msg" role="status">
+    {#if taking && now - at > RADARR_FORGETS}<Icon name="sync" size={15} spin /> Finding that release again, as this list is from {ago(at, now)}. This can take a minute.
+    {:else if searching}<Icon name="sync" size={15} spin /> {releases ? `Searching again. This list is from ${ago(at, now)}.` : 'Looking through your indexers. This can take a minute, and carries on if you leave.'}
+    {:else if failed}<Icon name="alert" size={15} /> {failed}{at ? ` This list is from ${ago(at, now)}.` : ''} <button class="btn small" onclick={search}>Try again</button>
+    {:else if at}
+      <span title={new Date(at).toLocaleString()}>Searched {ago(at, now)}.{now - at > OLD ? ' It may be out of date.' : ''}</span>
+      <button class="btn small" onclick={search} disabled={!!taking}>Search again</button>
+    {/if}
+  </div>
+  {#if releases && !releases.length}
+    <p class="none">Nobody was sharing this film.</p>
+  {:else if releases}
     {#if good.length}<ul>{#each good as r (r.guid)}{@render row(r)}{/each}</ul>
-    {:else}<p class="msg">None of these are a good match. You can still pick one if you know it’s right.</p>{/if}
+    {:else}<p class="none">None of these are a good match. You can still pick one if you know it’s right.</p>{/if}
     {#if rest.length}
       <details open={!good.length}>
         <summary>{rest.length} less suitable</summary>
@@ -86,7 +112,8 @@
   header { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
   h2 { flex: 1; margin: 0; font: 600 20px var(--font-display); }
   .sort { display: flex; gap: 6px; }
-  .msg { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 0; color: var(--muted); font-size: 14px; }
+  .msg { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; min-height: 32px; margin: 0 0 12px; color: var(--muted); font-size: 14px; }
+  .none { color: var(--muted); font-size: 14px; }
   ul { list-style: none; margin: 0; padding: 0; }
   li { display: flex; align-items: center; gap: 13px; padding: 12px; border-bottom: 1px solid var(--border); }
   li:last-child { border-bottom: 0; }

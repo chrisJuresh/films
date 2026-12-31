@@ -25,7 +25,7 @@ It runs on my home server at **films.chrisj.uk**, behind a Cloudflare Tunnel wit
 **Acquisition (home-server integrations)**
 
 - One-click Download via Radarr. Radarr misses releases when a film's festival year differs from TMDB's, or when a number in the title looks like a resolution (*"Jeanne Dielman, 23, quai du Commerce, 1080 Bruxelles"*). The app does its own matching on title and year, and tells Radarr which film a release is for, so those download like any other. Where Radarr won't take a release at all, it goes to qBittorrent directly and is imported by film id when it finishes.
-- "Choose a release" lists everything on offer (quality, size, seeders, and why Radarr would skip it), with the recommended one marked.
+- "Choose a release" lists everything on offer (quality, size, seeders, and why Radarr would skip it), with the recommended one marked. What a search finds is kept with its date and shown whenever you come back to the film, and a search carries on if you close the page.
 - A Downloads page for what's on its way, what's still waiting for a release, and what needs attention, with progress on the posters too.
 - If nothing is available yet, the film stays wanted and downloads by itself when something turns up.
 

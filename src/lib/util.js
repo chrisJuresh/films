@@ -80,6 +80,17 @@ export function timeLeft(seconds) {
   return m < 60 ? `${m} min left` : `${Math.floor(m / 60)}h ${m % 60}m left`;
 }
 
+/** When something happened: "just now", "5 minutes ago", "yesterday", then "on 3 March 2026". */
+export function ago(at, now = Date.now()) {
+  const minutes = Math.floor((now - at) / 60_000), hours = Math.floor(minutes / 60), days = Math.floor(hours / 24);
+  const some = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'} ago`;
+  if (minutes < 1) return 'just now';
+  if (hours < 1) return some(minutes, 'minute');
+  if (days < 1) return some(hours, 'hour');
+  if (days < 14) return days === 1 ? 'yesterday' : some(days, 'day');
+  return `on ${new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}`;
+}
+
 /** 14166 -> "#14,166" */
 export const rankLabel = (rank) => `#${Number(rank).toLocaleString()}`;
 

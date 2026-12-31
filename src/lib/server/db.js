@@ -357,6 +357,15 @@ export function setWantsCompressed(user, on) {
 export const setRequested = (id) => { getDb().prepare('INSERT OR IGNORE INTO film_requested(id_tspdt) VALUES(?)').run(id); };
 export const requestedFilms = () => new Set(getDb().prepare('SELECT id_tspdt FROM film_requested').all().map((r) => r.id_tspdt));
 
+/** Where downloads.js keeps what each film's last search found. */
+export const releaseStore = () => ({
+  get(id) {
+    const row = getDb().prepare('SELECT at, json FROM film_releases WHERE id_tspdt=?').get(id);
+    return row ? { at: row.at, releases: JSON.parse(row.json) } : null;
+  },
+  set: (id, { at, releases }) => { getDb().prepare('INSERT OR REPLACE INTO film_releases(id_tspdt, at, json) VALUES(?,?,?)').run(id, at, JSON.stringify(releases)); }
+});
+
 /** Where compressor.js keeps its records. */
 export const compressedStore = () => ({
   get: (id) => getDb().prepare('SELECT * FROM film_compressed WHERE id_tspdt=?').get(id) || null,

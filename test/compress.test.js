@@ -14,8 +14,17 @@ const seed = new DatabaseSync(dbPath);
 seed.exec('CREATE TABLE films (id_tspdt INTEGER PRIMARY KEY, title TEXT)');
 seed.close();
 process.env.TSPDT_DB = dbPath;
-const { compressedStore, setWantsCompressed, wantsCompressed } = await import('../src/lib/server/db.js');
+const { compressedStore, releaseStore, setWantsCompressed, wantsCompressed } = await import('../src/lib/server/db.js');
 const { getDb } = await import('../src/lib/server/sqlite.js');
+
+test('the last search for a film is kept in the database', () => {
+  getDb().exec("INSERT INTO films(id_tspdt, title) VALUES(77, 'Ran')");
+  const store = releaseStore();
+  assert.equal(store.get(77), null);
+  store.set(77, { at: 5, releases: [{ guid: 'a' }] });
+  store.set(77, { at: 6, releases: [{ guid: 'b' }] });
+  assert.deepEqual(store.get(77), { at: 6, releases: [{ guid: 'b' }] });
+});
 
 /* ---- choosing a file ---- */
 const all = { original: 'o', copy: 'c', old: 'x' };

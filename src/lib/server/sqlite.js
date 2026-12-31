@@ -119,6 +119,13 @@ export function getDb() {
     CREATE TABLE IF NOT EXISTS film_requested (
       id_tspdt INTEGER PRIMARY KEY
     );
+    -- What the last search for each film found (see downloads.js). The links in it can
+    -- carry the Prowlarr API key, so it never leaves the server as it is.
+    CREATE TABLE IF NOT EXISTS film_releases (
+      id_tspdt INTEGER PRIMARY KEY REFERENCES films(id_tspdt) ON DELETE CASCADE,
+      at       INTEGER NOT NULL,         -- ms
+      json     TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS user_settings (
       cf_user    TEXT PRIMARY KEY,
       compressed INTEGER NOT NULL DEFAULT 0   -- watch and save compressed copies, not originals

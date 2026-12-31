@@ -1,7 +1,13 @@
 // Folder names and paths, as the desktop app reports them on each system.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { folderName, inAppFolder, parentFolder, sameFolder, withFolder } from '../src/lib/util.js';
+import { ago, folderName, inAppFolder, parentFolder, sameFolder, withFolder } from '../src/lib/util.js';
+
+test('how long ago something was is said in words, then as a date', () => {
+  const now = Date.UTC(2026, 2, 20, 12), hour = 3600_000;
+  const said = [-5000, 30_000, 60_000, 59 * 60_000, hour, 23 * hour, 24 * hour, 72 * hour, 17 * 24 * hour].map((ms) => ago(now - ms, now));
+  assert.deepEqual(said, ['just now', 'just now', '1 minute ago', '59 minutes ago', '1 hour ago', '23 hours ago', 'yesterday', '3 days ago', 'on 3 March 2026']);
+});
 
 test('folders are named so that the same name on two drives can be told apart', () => {
   assert.equal(folderName('D:\\Films'), 'Films on D:');

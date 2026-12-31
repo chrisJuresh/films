@@ -24,7 +24,8 @@ const readBody = async (req) => {
  *  prowlarr: [{ title, size, seeders }]                                                (text search) */
 export function createMockStack({ films = [], releases = {}, prowlarr = [], speed = 0 } = {}) {
   // Tests flip these to misbehave: refuse imports, or hold searches until released.
-  const faults = { refuseImports: false, hold: null };
+  // forgotten: Radarr's search results have expired, until it searches again.
+  const faults = { refuseImports: false, hold: null, forgotten: false };
   const log = [];
   let nextId = 100;
   const lookup = new Map(films.map((f) => [f.imdbId, f]));
@@ -110,10 +111,11 @@ export function createMockStack({ films = [], releases = {}, prowlarr = [], spee
     if (path === '/api/v3/history/movie') return J(res, []);
     if (path === '/api/v3/release' && req.method === 'GET') {
       const m = movies.get(Number(u.searchParams.get('movieId')));
+      faults.forgotten = false;
       return J(res, m ? releaseList(m) : []);
     }
     if (path === '/api/v3/release' && req.method === 'POST') {
-      for (const m of movies.values()) {
+      for (const m of faults.forgotten ? [] : movies.values()) {
         const r = releaseList(m).find((x) => x.guid === body.guid);
         if (!r) continue;
         const movieId = r.mappedMovieId ?? body.movieId;

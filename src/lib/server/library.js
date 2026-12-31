@@ -9,7 +9,7 @@ import { createCompressor, restUntil } from './compressor.js';
 import { makeWay } from './compress.js';
 import { onConverting } from './streaming.js';
 import { COMPRESSED_DIR, dropOldCopy, resolveSource } from './media.js';
-import { compressedStore, getFilmBasic, isTv, requestedFilms, setRequested, syncFilmDownloads } from './db.js';
+import { compressedStore, getFilmBasic, isTv, releaseStore, requestedFilms, setRequested, syncFilmDownloads } from './db.js';
 
 const baseUrl = (raw) => {
   try {
@@ -30,7 +30,8 @@ function downloads() {
   _downloads = createDownloads({
     radarr: createRadarr(radarr),
     prowlarr: prowlarr.baseUrl && prowlarr.apiKey ? createProwlarr(prowlarr) : null,
-    qb: qb.baseUrl && qb.username ? createQb(qb) : null
+    qb: qb.baseUrl && qb.username ? createQb(qb) : null,
+    saved: releaseStore()
   });
   if (qb.baseUrl && qb.username) setInterval(_downloads.importFinished, 30_000).unref();
   // Nothing else reads the library while nobody is visiting, and new films need compressing.
@@ -98,7 +99,10 @@ export async function cancelDownload(film) {
   await refreshLibrary(0);
 }
 export const searchingFilms = () => downloads()?.searching() ?? [];
-export const findReleases = (film) => configured().releases(target(film));
+export const knownReleases = (film) => configured().releases(target(film));
+export const searchReleases = (film) => { configured().searchReleases(target(film)); };
+/** Is there a list of releases to show for this film, or one on its way? */
+export const releasesSearched = (film) => !!downloads()?.searched(target(film));
 export async function chooseRelease(film, guid) {
   await configured().choose(target(film), guid);
   setRequested(film.id_tspdt);

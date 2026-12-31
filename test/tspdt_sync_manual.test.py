@@ -50,6 +50,9 @@ class ManualReconciliationTest(unittest.TestCase):
             conn.execute("CREATE TEMP TABLE stg_films(id_tspdt INTEGER, imdb_id TEXT, title TEXT, year TEXT)")
             conn.execute("INSERT INTO stg_films VALUES(?,?,?,?)", (501, "tt1234567", "Future Classic, A", "2026"))
 
+            conn.execute("CREATE TABLE film_releases (id_tspdt INTEGER PRIMARY KEY REFERENCES films(id_tspdt) ON DELETE CASCADE, at INTEGER NOT NULL, json TEXT NOT NULL)")
+            conn.execute("INSERT INTO film_releases VALUES(-99, 5, '[]')")
+
             conn.commit()
             conn.execute("BEGIN")
             merged = sync.reconcile_manual_films(conn.cursor(), "2026-07-18T20:00:00+00:00")
@@ -61,6 +64,7 @@ class ManualReconciliationTest(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT status FROM user_status WHERE id_tspdt=501").fetchone()[0], "watchlist")
             audit = conn.execute("SELECT merged_into,merged_at FROM manual_films WHERE tmdb_id=99").fetchone()
             self.assertEqual(audit, (501, "2026-07-18T20:00:00+00:00"))
+            self.assertEqual(conn.execute("SELECT id_tspdt, at FROM film_releases").fetchall(), [(501, 5)])
             meta = json.loads(conn.execute("SELECT json FROM film_meta WHERE id_tspdt=501").fetchone()[0])
             self.assertEqual(meta["id_tspdt"], 501)
             self.assertEqual(meta["poster"], "/img/poster/501")

@@ -13,7 +13,7 @@ const film = (f, extra = {}) => ({ id: f.tmdbId, imdbId: f.imdbId, title: f.titl
 const JEANNE_FILM = film(JEANNE, { title: 'Jeanne Dielman, 23 quai du Commerce, 1080 Bruxelles', year: '1975' });
 const RELEASE = 'Jeanne.Dielman.23.Quai.du.Commerce.1080.Bruxelles.1975.1080p.BluRay.x264-GRP';
 
-async function setup(t, options, { withQb = true } = {}) {
+async function setup(t, options, { withQb = true, saved } = {}) {
   const stack = createMockStack(options);
   const baseUrl = new URL((await stack.listen()) + '/');
   t.after(() => stack.close());
@@ -21,10 +21,11 @@ async function setup(t, options, { withQb = true } = {}) {
     radarr: createRadarr({ baseUrl, apiKey: 'k', rootFolderPath: '/movies', qualityProfileId: 1 }),
     prowlarr: createProwlarr({ baseUrl, apiKey: 'k' }),
     qb: withQb ? createQb({ baseUrl, username: 'u', password: 'p' }) : null,
-    log: { error() {} }, pollMs: 0
+    log: { error() {} }, pollMs: 0, saved
   });
   return { stack, downloads };
 }
+const searchFor = async (downloads, f) => { await downloads.searchReleases(f); return downloads.releases(f).releases; };
 
 test('downloads the release Radarr likes best', async (t) => {
   const { stack, downloads } = await setup(t, { films: [KANE], releases: { [KANE.imdbId]: [
@@ -70,7 +71,7 @@ test('when Radarr finds nothing, Prowlarr → qBittorrent → imported into the 
 test('finding nothing says so, and keeps waiting', async (t) => {
   const { downloads } = await setup(t, { films: [KANE] });
   await downloads.start(film(KANE));
-  assert.deepEqual(await downloads.status(film(KANE)), { state: 'waiting', message: 'No suitable release found yet.' });
+  assert.deepEqual(await downloads.status(film(KANE)), { state: 'waiting', message: 'No suitable release found yet.', found: false });
   assert.equal((await downloads.library())[0].message, 'No suitable release found yet.');
 });
 
@@ -88,13 +89,78 @@ test('cancelling stops Radarr downloads, direct downloads and the search for mor
   assert.equal((await downloads.status(film(KANE))).state, 'downloading');
 });
 
-test('choosing by hand works for any listed release, and expires politely', async (t) => {
+test('choosing by hand works for any listed release, and only those', async (t) => {
   const { downloads } = await setup(t, { films: [KANE], releases: { [KANE.imdbId]: [{ title: 'Citizen.Kane.1941.2160p', rejections: ['Not wanted in profile'] }] } });
-  await assert.rejects(downloads.choose(film(KANE), 'rel-tt0033467-0'), /out of date/);
-  const [r] = await downloads.releases(film(KANE));
+  await assert.rejects(downloads.choose(film(KANE), 'rel-tt0033467-0'), /Search again/);
+  const [r] = await searchFor(downloads, film(KANE));
   assert.deepEqual([r.usable, r.reason], [false, 'Not a quality you’ve asked for']);
   await downloads.choose(film(KANE), r.guid);
   assert.equal((await downloads.status(film(KANE))).state, 'downloading');
+});
+
+const ONE = { films: [KANE], releases: { [KANE.imdbId]: [{ title: 'Citizen.Kane.1941.1080p' }] } };
+const searchesIn = (stack) => stack.log.filter((l) => l.method === 'GET' && l.path.startsWith('/api/v3/release?')).length;
+
+test('what a search found is still there after a restart, without searching again', async (t) => {
+  const saved = new Map();
+  const first = await setup(t, ONE, { saved });
+  assert.deepEqual(first.downloads.releases(film(KANE)), { at: null, releases: [], searching: false, error: null });
+  assert.equal(first.downloads.searched(film(KANE)), false);
+  await searchFor(first.downloads, film(KANE));
+  const second = await setup(t, ONE, { saved });
+  const known = second.downloads.releases(film(KANE));
+  assert.deepEqual([known.releases.map((r) => r.title), known.searching], [['Citizen.Kane.1941.1080p'], false]);
+  assert.ok(Date.now() - known.at < 10_000);
+  assert.equal(second.downloads.searched(film(KANE)), true);
+  assert.equal(second.stack.log.length, 0);
+  const { state, found } = await first.downloads.status(film(KANE));
+  assert.deepEqual([state, found], ['waiting', true]);
+});
+
+test('searches made by the Download button are kept too', async (t) => {
+  const { downloads } = await setup(t, ONE);
+  await downloads.start(film(KANE));
+  assert.equal(downloads.releases(film(KANE)).releases.length, 1);
+});
+
+test('coming back during a search joins it, and the old list stays until it is done', async (t) => {
+  const { stack, downloads } = await setup(t, ONE, { saved: new Map([[KANE.tmdbId, { at: 1, releases: [{ guid: 'old' }] }]]) });
+  let release;
+  stack.faults.hold = new Promise((ok) => { release = ok; });
+  const done = downloads.searchReleases(film(KANE));
+  downloads.searchReleases(film(KANE));
+  const during = downloads.releases(film(KANE));
+  assert.deepEqual([during.at, during.searching, during.releases[0].guid], [1, true, 'old']);
+  release();
+  await done;
+  const after = downloads.releases(film(KANE));
+  assert.deepEqual([after.at > 1, after.searching, after.releases[0].title], [true, false, 'Citizen.Kane.1941.1080p']);
+  assert.equal(searchesIn(stack), 1);
+});
+
+test('a failed search says why and keeps the old list', async (t) => {
+  const { downloads } = await setup(t, { films: [] }, { saved: new Map([[KANE.tmdbId, { at: 1, releases: [{ guid: 'old' }] }]]) });
+  await downloads.searchReleases(film(KANE));
+  const s = downloads.releases(film(KANE));
+  assert.deepEqual([s.at, s.releases.length, s.searching], [1, 1, false]);
+  assert.match(s.error, /doesn’t know this film/);
+});
+
+test('a release from an old list is found again before it is downloaded', async (t) => {
+  const { stack, downloads } = await setup(t, ONE);
+  const [r] = await searchFor(downloads, film(KANE));
+  stack.faults.forgotten = true;
+  await downloads.choose(film(KANE), r.guid);
+  assert.equal((await downloads.status(film(KANE))).state, 'downloading');
+  assert.equal(searchesIn(stack), 2);
+});
+
+test('a release that is gone since says so, and the list is brought up to date', async (t) => {
+  const old = { source: 'radarr', guid: 'gone', indexerId: 1, indexer: 'MockIndexer', title: 'Citizen.Kane.1941.720p' };
+  const { stack, downloads } = await setup(t, ONE, { saved: new Map([[KANE.tmdbId, { at: 1, releases: [old] }]]) });
+  await assert.rejects(downloads.choose(film(KANE), 'gone'), /isn’t on offer any more/);
+  assert.equal(stack.queue.length, 0);
+  assert.deepEqual(downloads.releases(film(KANE)).releases.map((x) => x.title), ['Citizen.Kane.1941.1080p']);
 });
 
 test('a film with no IMDb id is found by its TMDB id', async (t) => {
@@ -108,7 +174,7 @@ test('choosing another release after a failure replaces the failed one', async (
   const { stack, downloads } = await setup(t, { films: [{ ...KANE, inLibrary: true, queue: { size: 1, sizeleft: 1, trackedDownloadStatus: 'error', trackedDownloadState: 'failed', errorMessage: 'It broke' } }],
     releases: { [KANE.imdbId]: [{ title: 'Citizen.Kane.1941.1080p' }] } });
   assert.deepEqual([(await downloads.status(film(KANE))).state, (await downloads.library())[0].message], ['problem', 'It broke']);
-  const [r] = await downloads.releases(film(KANE));
+  const [r] = await searchFor(downloads, film(KANE));
   await downloads.choose(film(KANE), r.guid);
   assert.equal((await downloads.status(film(KANE))).state, 'downloading');
   assert.equal(stack.queue.length, 1);
@@ -116,7 +182,7 @@ test('choosing another release after a failure replaces the failed one', async (
 
 test('replacing a film you have is listed as such, and can be cancelled without losing the film', async (t) => {
   const { downloads } = await setup(t, { films: [{ ...KANE, hasFile: true, file: { id: 1, path: '/k.mkv', size: 1 } }], releases: { [KANE.imdbId]: [{ title: 'Citizen.Kane.1941.1080p' }] } });
-  const [r] = await downloads.releases(film(KANE));
+  const [r] = await searchFor(downloads, film(KANE));
   await downloads.choose(film(KANE), r.guid);
   assert.equal((await downloads.status(film(KANE))).replacing.state, 'downloading');
   const [row] = await downloads.library();

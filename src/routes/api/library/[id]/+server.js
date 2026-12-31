@@ -9,6 +9,7 @@ import { libraryAction, requireFilm } from '$lib/server/request.js';
 // Everything the film page needs to know about getting and playing a film, in
 // one answer, so its buttons never show half of the picture:
 //   state, progress, eta, quality, size, message   see downloads.js
+//   found     while waiting: the last search found something suitable
 //   file      what is in the library
 //   watch     original: the server can read the file · copy: there is a compressed copy
 //   copy      how the compressed copy is coming along: see status() in compressor.js

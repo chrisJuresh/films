@@ -22,8 +22,12 @@
   const title = displayTitle(film.title);
   let meta = $state.raw(untrack(() => data.knownMeta));
   let settled = $state(!!untrack(() => data.knownMeta));
-  let choosing = $state(false);                      // the list of releases is open
+  let choosing = $state(false);                      // someone opened the list of releases
+  let dismissed = $state(false);                     // … or closed it
   const library = demo ? null : new FilmLibrary(film, !!untrack(() => data.downloads));
+
+  // A film that was searched for shows what was found, until it is on its way or here.
+  let listed = $derived(!!library && !dismissed && data.searched && ['none', 'waiting', 'problem', 'unreachable'].includes(library.now.state));
 
   onMount(() => {
     api(`/api/meta/${film.id_tspdt}`).then((m) => { if (m.enabled !== false) meta = m; }).catch(() => {}).finally(() => { settled = true; });
@@ -169,7 +173,7 @@
   </div>
 
   {#if playing}{#key playing}<Player {film} resume={playing.resume} onposition={(position, duration) => { reached = { position, duration }; if (!playing) showPlace(); }} onclose={() => { showPlace(); playing = null; }} />{/key}{/if}
-  {#if choosing}<Releases {library} onclose={() => (choosing = false)} />{/if}
+  {#if choosing || listed}{#key choosing}<Releases {library} quiet={!choosing} onclose={() => { choosing = false; dismissed = true; }} />{/key}{/if}
 
   {#if meta?.plot || meta?.overview}
     <section class="block"><h2 class="section-h">Synopsis</h2>{#if meta.tagline}<p class="tagline">“{meta.tagline}”</p>{/if}<p class="overview">{meta.plot || meta.overview}</p></section>

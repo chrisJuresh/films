@@ -76,7 +76,8 @@
       case 'searching': return { text: 'Looking through your indexers. This can take a minute, and carries on if you leave.' };
       case 'downloading': return { text: list(about, timeLeft(now.eta), now.message) || 'Starting…' };
       case 'importing': return { text: 'Downloaded. Moving it into your library.' };
-      case 'waiting': return { text: `${now.message || 'Nothing suitable has turned up yet.'} It’ll download by itself when something does.` };
+      case 'waiting': if (now.found && !now.message) return { text: 'Releases were found. Choose one, or the best one will download by itself later.' };
+        return { text: `${now.message || 'Nothing suitable has turned up yet.'} It’ll download by itself when something does.` };
       case 'problem': return { warn: true, text: now.message || 'The download ran into a problem.' };
       case 'unreachable': return { warn: true, text: now.message || 'Can’t reach your library right now.' };
       case 'ready': {

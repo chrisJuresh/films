@@ -19,7 +19,7 @@ const movieTag = (id) => `films-movie-${id}`;
 const taggedMovie = (t) => Number(/films-movie-(\d+)/.exec(t.tags || '')?.[1]) || null;
 
 const NOTE_TTL = 30 * 60_000;                        // how long a failed attempt's explanation is shown
-const PICK_TTL = 25 * 60_000;                        // Radarr forgets search results after 30 minutes
+const LISTED = 80;                                   // releases kept from a search, best first
 const TAKEN_TTL = 2 * 60_000;                        // Radarr can take a minute to list a download it has just started
 const IMPORT_TRIES = 3;                              // failed imports before we say there is a problem
 const MAX_TRIES = 6;
@@ -45,19 +45,26 @@ export class DownloadError extends Error {
   constructor(message, status = 409) { super(message); this.status = status; }
 }
 
-/** film: { id, imdbId, tmdbId, title, year } with `title` in natural word order. */
-export function createDownloads({ radarr, prowlarr = null, qb = null, fetchImpl = globalThis.fetch, log = console, pollMs = 2000 }) {
+/** film: { id, imdbId, tmdbId, title, year } with `title` in natural word order.
+ *  saved: where each film's last search is kept: get(id) -> { at, releases } or null, set(id, { at, releases }). */
+export function createDownloads({ radarr, prowlarr = null, qb = null, saved = new Map(), fetchImpl = globalThis.fetch, log = console, pollMs = 2000 }) {
   // film id -> { state: 'searching' | 'taken' | 'failed', message, at, movieId, cancelled, background }
   const jobs = new Map();
   const failedImports = new Map();                   // torrent hash -> { tries, at, message }
-  const searches = new Map();                        // film id -> { at, releases }
+  const searches = new Map();                        // film id -> the search going on now, a promise
+  const asked = new Map();                           // film id -> { at, running, error } of a search made by hand
 
   const attempt = async (fn, fallback) => { try { return await fn(); } catch { return fallback; } };
   const torrentsFor = (movieId) => (qb ? attempt(() => qb.list(movieTag(movieId)), []) : []);
   const pendingTorrent = async (movieId) => (await torrentsFor(movieId)).find((t) => t.tags.includes(PENDING)) || null;
 
   /* ---- searching ---- */
-  async function search(film, movie) {
+  /** All the releases on offer, best first. Asking again while it looks joins the same search. */
+  function search(film, movie) {
+    if (!searches.has(film.id)) searches.set(film.id, look(film, movie).finally(() => searches.delete(film.id)));
+    return searches.get(film.id);
+  }
+  async function look(film, movie) {
     const target = {
       titles: [film.title, movie.title, movie.originalTitle, ...(movie.alternateTitles || []).map((t) => t.title)].filter(Boolean),
       years: [Number(film.year), movie.year, movie.secondaryYear]
@@ -97,7 +104,8 @@ export function createDownloads({ radarr, prowlarr = null, qb = null, fetchImpl 
       }
     }
     releases.sort((a, b) => b.usable - a.usable);    // stable: keeps the order within each half
-    searches.set(film.id, { at: Date.now(), releases });
+    try { saved.set(film.id, { at: Date.now(), releases: releases.slice(0, LISTED) }); }
+    catch (e) { log.error('Could not save a search:', e); }   // no reason not to download
     return releases;
   }
 
@@ -190,7 +198,8 @@ export function createDownloads({ radarr, prowlarr = null, qb = null, fetchImpl 
       } };
     }
     if (activity) return activity;
-    return movie.monitored ? { state: 'waiting', message: note } : { state: 'none', message: note };
+    if (!movie.monitored) return { state: 'none', message: note };
+    return { state: 'waiting', message: note, found: !!saved.get(film.id)?.releases.some((r) => r.usable) };
   }
 
   /** Every film Radarr knows: [{ imdbId, tmdbId, state, progress, message, added, ours, language, file }].
@@ -218,17 +227,39 @@ export function createDownloads({ radarr, prowlarr = null, qb = null, fetchImpl 
   }
 
   /* ---- choosing by hand ---- */
-  async function releases(film) {
-    return search(film, await radarr.ensure(film));
+  /** What the last search found, however long ago: { at, releases, searching, error }. `at` is null if there was none. */
+  function releases(film) {
+    const last = saved.get(film.id), hand = asked.get(film.id);
+    const error = hand?.error && !(last?.at > hand.at) ? hand.error : null;      // a later search went well
+    return { at: last?.at ?? null, releases: last?.releases ?? [], searching: searches.has(film.id) || !!hand?.running, error };
+  }
+  const searched = (film) => searches.has(film.id) || !!asked.get(film.id)?.running || !!saved.get(film.id);
+  /** Search (again). It carries on by itself; releases() says when it is done. */
+  function searchReleases(film) {
+    if (asked.get(film.id)?.running) return;
+    const mine = { at: Date.now(), running: true, error: null };
+    asked.set(film.id, mine);
+    return radarr.ensure(film).then((movie) => search(film, movie)).catch((e) => {
+      if (!e.status) log.error('Search failed unexpectedly:', e);
+      mine.error = e.status ? e.message : 'Something went wrong while searching.';
+    }).finally(() => { mine.running = false; });
+  }
+  /** Radarr only takes releases from a search in the last 30 minutes. After that, find this one again. */
+  async function takeListed(release, film, movie) {
+    try { return await take(release, movie); }
+    catch (e) { if (release.source !== 'radarr' || e.status !== 404) throw e; }
+    const found = await search(film, movie);
+    const again = found.find((r) => r.guid === release.guid) || found.find((r) => r.title === release.title && r.indexer === release.indexer);
+    if (!again) throw new DownloadError('That release isn’t on offer any more. The list now shows what is.', 410);
+    return take(again, movie);
   }
   async function choose(film, guid) {
-    const s = searches.get(film.id);
-    const release = s && Date.now() - s.at < PICK_TTL ? s.releases.find((r) => r.guid === guid) : null;
-    if (!release) throw new DownloadError('This list has gone out of date. Search again.', 410);
+    const release = saved.get(film.id)?.releases.find((r) => r.guid === guid);
+    if (!release) throw new DownloadError('That release isn’t on the list any more. Search again.', 410);
     const movie = await radarr.ensure(film);
     const failed = (await radarr.queue(movie.id)).filter((q) => q.failed);
     const failedTorrents = (await torrentsFor(movie.id)).filter((t) => t.tags.includes(PENDING) && fromTorrent(t).state === 'problem');
-    await take(release, movie);
+    await takeListed(release, film, movie);
     const job = jobs.get(film.id);
     if (job) job.cancelled = true;                   // a search still running has nothing left to find
     jobs.set(film.id, { state: 'taken', at: Date.now(), message: null, movieId: movie.id });
@@ -296,5 +327,5 @@ export function createDownloads({ radarr, prowlarr = null, qb = null, fetchImpl 
 
   const searching = () => [...jobs].filter(([, j]) => j.state === 'searching' && !j.background).map(([id]) => id);
 
-  return { start, searching, status, library, releases, choose, cancel, torrents, importFinished };
+  return { start, searching, status, library, releases, searched, searchReleases, choose, cancel, torrents, importFinished };
 }
